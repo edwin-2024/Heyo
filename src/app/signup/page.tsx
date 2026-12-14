@@ -4,6 +4,7 @@ import React, { useState, useEffect, Suspense } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { signUp, signIn, emailOtp, useSession } from "@/lib/auth/client";
+import { startGoogleOAuth } from "@/lib/auth/social";
 import { orpc } from "@/lib/orpc";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -221,17 +222,12 @@ function SignupForm() {
   const handleGoogleSignUp = async () => {
     setIsGoogleLoading(true);
     setErrorMessage(null);
-    try {
-      await signIn.social({
-        provider: "google",
-        callbackURL: "/dashboard",
-      });
-    } catch (err: unknown) {
-      const message =
-        err instanceof Error
-          ? err.message
-          : "Failed to initiate Google sign up.";
-      setErrorMessage(message);
+    const result = await startGoogleOAuth(
+      "/dashboard",
+      "Failed to initiate Google sign up."
+    );
+    if (!result.ok) {
+      setErrorMessage(result.error ?? "Failed to initiate Google sign up.");
       setIsGoogleLoading(false);
     }
   };

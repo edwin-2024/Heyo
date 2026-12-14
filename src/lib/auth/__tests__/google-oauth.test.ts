@@ -22,6 +22,95 @@ describe("Google OAuth middleware", () => {
     const url = new URL(location);
     assert.equal(url.pathname, "/login");
   });
+
+  it("exchanges neon_auth_session_verifier when session_challenge cookie is present", async () => {
+    const originalFetch = globalThis.fetch;
+    const upstreamCalls: Array<{ url: string; cookie: string }> = [];
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const reqUrl =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      const headers = new Headers(
+        init?.headers ?? (input instanceof Request ? input.headers : undefined)
+      );
+      upstreamCalls.push({
+        url: reqUrl,
+        cookie: headers.get("cookie") ?? "",
+      });
+
+      const expiresAt = new Date(Date.now() + 60_000).toISOString();
+      return new Response(
+        JSON.stringify({
+          session: {
+            id: "sess-1",
+            userId: "user-1",
+            expiresAt,
+            createdAt: expiresAt,
+            updatedAt: expiresAt,
+          },
+          user: {
+            id: "user-1",
+            email: "operator@example.com",
+            createdAt: expiresAt,
+            updatedAt: expiresAt,
+          },
+        }),
+        {
+          status: 200,
+          headers: {
+            "content-type": "application/json",
+            "set-cookie":
+              "__Secure-neon-auth.session_token=tok-123; Path=/; HttpOnly; Secure; SameSite=Lax",
+          },
+        }
+      );
+    }) as typeof fetch;
+
+    try {
+      const req = new NextRequest(
+        "http://localhost:3000/dashboard?neon_auth_session_verifier=verifier-abc",
+        {
+          headers: {
+            cookie: "__Secure-neon-auth.session_challenge=challenge-xyz",
+          },
+        }
+      );
+      const res = await middleware(req);
+
+      assert.ok(res, "Expected middleware to return a response");
+      const exchangeCall = upstreamCalls.find(
+        (c) =>
+          c.url.includes("/get-session") &&
+          c.url.includes("neon_auth_session_verifier=verifier-abc")
+      );
+      assert.ok(
+        exchangeCall,
+        `Expected upstream get-session call with verifier, got ${JSON.stringify(upstreamCalls)}`
+      );
+      assert.ok(
+        exchangeCall.cookie.includes("__Secure-neon-auth.session_challenge=challenge-xyz"),
+        "Expected session_challenge cookie forwarded to upstream"
+      );
+      assert.equal(res.status, 307);
+      const location = res.headers.get("location");
+      assert.ok(location, "Expected redirect location after verifier exchange");
+      const redirectUrl = new URL(location);
+      assert.equal(redirectUrl.pathname, "/dashboard");
+      assert.equal(redirectUrl.searchParams.has("neon_auth_session_verifier"), false);
+
+      const setCookies = res.headers.getSetCookie();
+      assert.ok(
+        setCookies.some((c) => c.includes("__Secure-neon-auth.session_token=tok-123")),
+        "Expected session_token cookie set on redirect response"
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });
 
 describe("startGoogleOAuth", () => {
@@ -82,6 +171,21 @@ describe("startGoogleOAuth", () => {
     assert.deepEqual(result, {
       ok: false,
       error: "Network failure",
+    });
+  });
+
+  it("uses fallback message when thrown Error has an empty message", async () => {
+    const result = await startGoogleOAuth(
+      "/dashboard",
+      "Failed to initiate Google sign in.",
+      async () => {
+        throw new Error("");
+      }
+    );
+
+    assert.deepEqual(result, {
+      ok: false,
+      error: "Failed to initiate Google sign in.",
     });
   });
 

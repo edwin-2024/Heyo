@@ -1,9 +1,8 @@
 import { signIn } from "@/lib/auth/client";
 
-export interface SocialSignInResult {
-  ok: boolean;
-  error?: string;
-}
+export type SocialSignInResult =
+  | { ok: true }
+  | { ok: false; error: string };
 
 type SocialSignInFn = (opts: {
   provider: "google";
@@ -36,7 +35,7 @@ export async function startGoogleOAuth(
   } catch (err: unknown) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : fallbackMessage,
+      error: err instanceof Error ? err.message || fallbackMessage : fallbackMessage,
     };
   }
 }

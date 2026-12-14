@@ -227,7 +227,7 @@ function SignupForm() {
       "Failed to initiate Google sign up."
     );
     if (!result.ok) {
-      setErrorMessage(result.error ?? "Failed to initiate Google sign up.");
+      setErrorMessage(result.error);
       setIsGoogleLoading(false);
     }
   };

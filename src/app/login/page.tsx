@@ -97,7 +97,7 @@ function LoginForm() {
       "Failed to initiate Google sign in."
     );
     if (!result.ok) {
-      setErrorMessage(result.error ?? "Failed to initiate Google sign in.");
+      setErrorMessage(result.error);
       setIsGoogleLoading(false);
     }
   };

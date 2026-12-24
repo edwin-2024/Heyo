@@ -114,19 +114,63 @@ describe("Google OAuth middleware", () => {
 });
 
 describe("startGoogleOAuth", () => {
-  it("returns ok: true when signIn.social succeeds", async () => {
+  it("returns ok: true when signIn.social succeeds with a redirect URL", async () => {
     let received: { provider: string; callbackURL: string } | null = null;
     const result = await startGoogleOAuth(
       "/dashboard",
       "Fallback error",
       async (opts) => {
         received = opts;
-        return { error: null };
+        return {
+          data: {
+            url: "https://accounts.google.com/o/oauth2/v2/auth",
+            redirect: true,
+          },
+          error: null,
+        };
       }
     );
 
     assert.deepEqual(received, { provider: "google", callbackURL: "/dashboard" });
     assert.deepEqual(result, { ok: true });
+  });
+
+  it("returns ok: true when signIn.social resolves with a safe relative redirect URL", async () => {
+    const result = await startGoogleOAuth(
+      "/dashboard",
+      "Fallback error",
+      async () => ({
+        data: { url: "/dashboard", redirect: true },
+        error: null,
+      })
+    );
+
+    assert.deepEqual(result, { ok: true });
+  });
+
+  it("returns ok: false when signIn.social resolves with an unsafe or invalid redirect URL", async () => {
+    for (const url of [
+      "javascript:alert(1)",
+      "java\tscript:alert(1)",
+      "data:text/html,<script>alert(1)</script>",
+      "//evil.example/oauth",
+      "/\\evil.example/oauth",
+      "not-a-url",
+    ]) {
+      const result = await startGoogleOAuth(
+        "/dashboard",
+        "Failed to initiate Google sign in.",
+        async () => ({
+          data: { url, redirect: true },
+          error: null,
+        })
+      );
+
+      assert.deepEqual(result, {
+        ok: false,
+        error: "Failed to initiate Google sign in.",
+      });
+    }
   });
 
   it("surfaces error message when signIn.social resolves with { error } (throw: false)", async () => {

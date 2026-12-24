@@ -21,10 +21,23 @@ function normalizeMessage(
   return value?.trim() || fallbackMessage;
 }
 
+function isSafeRedirectUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return (
+      value.startsWith("/") &&
+      !value.startsWith("//") &&
+      !value.startsWith("/\\")
+    );
+  }
+}
+
 /**
  * Initiates Google OAuth via `signIn.social` and normalizes thrown
  * exceptions, `{ error }` responses (`throw: false`), and non-redirecting
- * responses missing an OAuth URL so callers never leave loading state stuck.
+ * responses missing a safe OAuth URL so callers never leave loading state stuck.
  */
 export async function startGoogleOAuth(
   callbackURL = "/dashboard",
@@ -44,11 +57,14 @@ export async function startGoogleOAuth(
       };
     }
 
-    if (res && "data" in res && !res.data?.url?.trim()) {
-      return {
-        ok: false,
-        error: fallbackMessage,
-      };
+    if (res && "data" in res) {
+      const redirectUrl = res.data?.url?.trim();
+      if (!redirectUrl || !isSafeRedirectUrl(redirectUrl)) {
+        return {
+          ok: false,
+          error: fallbackMessage,
+        };
+      }
     }
 
     return { ok: true };

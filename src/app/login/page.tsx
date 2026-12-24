@@ -92,6 +92,7 @@ function LoginForm() {
   const handleGoogleSignIn = async () => {
     setIsGoogleLoading(true);
     setErrorMessage(null);
+    setIsUnverified(false);
     const result = await startGoogleOAuth(
       "/dashboard",
       "Failed to initiate Google sign in."

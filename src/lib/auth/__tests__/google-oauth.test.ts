@@ -159,6 +159,82 @@ describe("startGoogleOAuth", () => {
     });
   });
 
+  it("uses fallback message when signIn.social resolves with whitespace-only error", async () => {
+    const result = await startGoogleOAuth(
+      "/dashboard",
+      "Failed to initiate Google sign in.",
+      async () => ({
+        error: { message: "   \t\n  " },
+      })
+    );
+
+    assert.deepEqual(result, {
+      ok: false,
+      error: "Failed to initiate Google sign in.",
+    });
+  });
+
+  it("returns ok: false when signIn.social resolves with data: null and no error", async () => {
+    const result = await startGoogleOAuth(
+      "/dashboard",
+      "Failed to initiate Google sign in.",
+      async () => ({
+        data: null,
+        error: null,
+      })
+    );
+
+    assert.deepEqual(result, {
+      ok: false,
+      error: "Failed to initiate Google sign in.",
+    });
+  });
+
+  it("returns ok: false when signIn.social resolves with redirect: false and no URL", async () => {
+    const result = await startGoogleOAuth(
+      "/dashboard",
+      "Failed to initiate Google sign in.",
+      async () => ({
+        data: { redirect: false },
+        error: null,
+      })
+    );
+
+    assert.deepEqual(result, {
+      ok: false,
+      error: "Failed to initiate Google sign in.",
+    });
+  });
+
+  it("returns ok: false when signIn.social resolves with a whitespace-only URL", async () => {
+    const result = await startGoogleOAuth(
+      "/dashboard",
+      "Failed to initiate Google sign in.",
+      async () => ({
+        data: { url: "   ", redirect: true },
+        error: null,
+      })
+    );
+
+    assert.deepEqual(result, {
+      ok: false,
+      error: "Failed to initiate Google sign in.",
+    });
+  });
+
+  it("returns ok: true for popup-style response with URL and redirect: false", async () => {
+    const result = await startGoogleOAuth(
+      "/dashboard",
+      "Failed to initiate Google sign in.",
+      async () => ({
+        data: { url: "https://accounts.google.com/o/oauth2/v2/auth", redirect: false },
+        error: null,
+      })
+    );
+
+    assert.deepEqual(result, { ok: true });
+  });
+
   it("surfaces thrown Error messages", async () => {
     const result = await startGoogleOAuth(
       "/dashboard",
@@ -180,6 +256,21 @@ describe("startGoogleOAuth", () => {
       "Failed to initiate Google sign in.",
       async () => {
         throw new Error("");
+      }
+    );
+
+    assert.deepEqual(result, {
+      ok: false,
+      error: "Failed to initiate Google sign in.",
+    });
+  });
+
+  it("uses fallback message when thrown Error has a whitespace-only message", async () => {
+    const result = await startGoogleOAuth(
+      "/dashboard",
+      "Failed to initiate Google sign in.",
+      async () => {
+        throw new Error("   ");
       }
     );
 

@@ -4,14 +4,27 @@ export type SocialSignInResult =
   | { ok: true }
   | { ok: false; error: string };
 
+type SocialSignInResponse = {
+  error?: { message?: string | null } | null;
+  data?: { url?: string | null; redirect?: boolean } | null;
+};
+
 type SocialSignInFn = (opts: {
   provider: "google";
   callbackURL: string;
-}) => Promise<{ error?: { message?: string | null } | null } | undefined | void>;
+}) => Promise<SocialSignInResponse | undefined | void>;
+
+function normalizeMessage(
+  value: string | null | undefined,
+  fallbackMessage: string
+): string {
+  return value?.trim() || fallbackMessage;
+}
 
 /**
- * Initiates Google OAuth via `signIn.social` and normalizes both thrown
- * exceptions and `{ error }` responses returned when `throw: false` is active.
+ * Initiates Google OAuth via `signIn.social` and normalizes thrown
+ * exceptions, `{ error }` responses (`throw: false`), and non-redirecting
+ * responses missing an OAuth URL so callers never leave loading state stuck.
  */
 export async function startGoogleOAuth(
   callbackURL = "/dashboard",
@@ -27,7 +40,14 @@ export async function startGoogleOAuth(
     if (res && "error" in res && res.error) {
       return {
         ok: false,
-        error: res.error.message || fallbackMessage,
+        error: normalizeMessage(res.error.message, fallbackMessage),
+      };
+    }
+
+    if (res && "data" in res && !res.data?.url?.trim()) {
+      return {
+        ok: false,
+        error: fallbackMessage,
       };
     }
 
@@ -35,7 +55,10 @@ export async function startGoogleOAuth(
   } catch (err: unknown) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message || fallbackMessage : fallbackMessage,
+      error: normalizeMessage(
+        err instanceof Error ? err.message : null,
+        fallbackMessage
+      ),
     };
   }
 }

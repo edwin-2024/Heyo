@@ -132,10 +132,9 @@ export function DashboardProvider({
 
     isRefreshingRef.current = true;
     try {
-      const list = await orpc.conversation.listConversations({ workspaceId: wsId });
-      if (Array.isArray(list)) {
-        const waiting = list.filter((c) => c.status === "WAITING_HUMAN").length;
-        setWaitingCount(waiting);
+      const counts = await orpc.conversation.getCounts({ workspaceId: wsId });
+      if (counts) {
+        setWaitingCount(counts.waiting);
       }
     } catch {
       // Non-fatal: socket or next interaction will reconcile

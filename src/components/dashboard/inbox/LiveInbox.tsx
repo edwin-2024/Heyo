@@ -20,6 +20,7 @@ import {
   FilterTab,
   MessageMetadata,
 } from "./types";
+import { useDashboardOptional } from "@/components/dashboard/DashboardContext";
 import { orpc } from "@/lib/orpc";
 import { cn } from "@/lib/utils";
 
@@ -338,12 +339,16 @@ export function LiveInbox({
   workspaceId: workspaceIdProp,
   onWaitingCountChange,
 }: LiveInboxProps) {
+  const dashboard = useDashboardOptional();
+  const subscribeInboxEvent = dashboard?.subscribeInboxEvent;
+  const hasDashboardSocket = Boolean(subscribeInboxEvent);
+  const effectiveWorkspaceProp = workspaceIdProp || dashboard?.workspaceId;
   const [conversations, setConversations] = useState<ConversationItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [activeFilter, setActiveFilter] = useState<FilterTab>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [showInspector, setShowInspector] = useState(true);
-  const [workspaceId, setWorkspaceId] = useState<string>(workspaceIdProp || "");
+  const [workspaceId, setWorkspaceId] = useState<string>(effectiveWorkspaceProp || "");
   const [isLoading, setIsLoading] = useState(true);
   const [visitorTypingByConv, setVisitorTypingByConv] = useState<Record<string, boolean>>({});
   const [pulsingIds, setPulsingIds] = useState<Record<string, boolean>>({});
@@ -403,20 +408,20 @@ export function LiveInbox({
     };
   }, []);
 
-  // Sync workspaceId prop when passed from parent
+  // Sync workspaceId prop/context when passed from parent
   useEffect(() => {
-    if (workspaceIdProp && workspaceIdProp !== workspaceId) {
-      setWorkspaceId(workspaceIdProp);
+    if (effectiveWorkspaceProp && effectiveWorkspaceProp !== workspaceId) {
+      setWorkspaceId(effectiveWorkspaceProp);
     }
-  }, [workspaceIdProp, workspaceId]);
+  }, [effectiveWorkspaceProp, workspaceId]);
 
   // Load workspace (if omitted) & conversations from Postgres
   useEffect(() => {
     let mounted = true;
     setIsLoading(true);
 
-    const resolveWorkspaceId = workspaceIdProp
-      ? Promise.resolve(workspaceIdProp)
+    const resolveWorkspaceId = effectiveWorkspaceProp
+      ? Promise.resolve(effectiveWorkspaceProp)
       : orpc.workspace.getWorkspace().then((ws) => ws?.id || "");
 
     resolveWorkspaceId
@@ -652,6 +657,46 @@ export function LiveInbox({
     },
     [triggerWaitingPulse]
   );
+
+  // Reuse DashboardProvider's single shared inbox_${workspaceId} socket when available
+  useEffect(() => {
+    if (!subscribeInboxEvent) return;
+    return subscribeInboxEvent((ev) => {
+      const payload = ev.payload;
+      const lm = payload?.lastMessage;
+      const validLastMessage: RawMessagePayload | undefined =
+        lm &&
+        typeof lm.id === "string" &&
+        typeof lm.sender === "string" &&
+        typeof lm.text === "string"
+          ? {
+              id: lm.id,
+              conversationId:
+                typeof lm.conversationId === "string" ? lm.conversationId : undefined,
+              sender: lm.sender,
+              text: lm.text,
+              createdAt: typeof lm.createdAt === "string" ? lm.createdAt : undefined,
+              metadata: lm.metadata,
+            }
+          : undefined;
+
+      handleInboxEvent({
+        type: ev.type,
+        payload: payload
+          ? {
+              conversationId:
+                typeof payload.conversationId === "string"
+                  ? payload.conversationId
+                  : undefined,
+              visitorId:
+                typeof payload.visitorId === "string" ? payload.visitorId : undefined,
+              status: typeof payload.status === "string" ? payload.status : undefined,
+              lastMessage: validLastMessage,
+            }
+          : undefined,
+      });
+    });
+  }, [subscribeInboxEvent, handleInboxEvent]);
 
   // Handle active room_${workspaceId}_${conversationId} events (streaming, messages, status, typing)
   const handleChatEvent = useCallback(
@@ -1298,8 +1343,8 @@ export function LiveInbox({
 
   return (
     <TooltipProvider delayDuration={250} skipDelayDuration={200}>
-      {/* Conditional socket bridges — zero dummy sockets */}
-      {workspaceId && (
+      {/* Conditional socket bridges — zero dummy sockets; reuse DashboardProvider socket when mounted inside it */}
+      {!hasDashboardSocket && workspaceId && (
         <InboxSocketBridge workspaceId={workspaceId} onEvent={handleInboxEvent} />
       )}
       {workspaceId && selectedId && (

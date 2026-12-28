@@ -56,38 +56,24 @@ export function KpiMetricsGrid({ workspaceId }: KpiMetricsGridProps) {
     }
 
     orpc.conversation
-      .listConversations({ workspaceId })
-      .then((convs) => {
-        if (!mounted || !convs) return;
-
-        const totalCount = convs.length;
-        const aiCount = convs.filter((c) => c.status === "AI_ANSWERING").length;
-        const waitingCount = convs.filter((c) => c.status === "WAITING_HUMAN").length;
-        const operatorCount = convs.filter(
-          (c) => c.status === "OPERATOR_ANSWERED"
-        ).length;
-        const resolvedCount = convs.filter((c) => c.status === "RESOLVED").length;
-        const activeCount = totalCount - resolvedCount;
+      .getCounts({ workspaceId })
+      .then((counts) => {
+        if (!mounted || !counts) return;
 
         const deflectedCount = Math.max(
           0,
-          totalCount - waitingCount - operatorCount
+          counts.total - counts.waiting - counts.operator
         );
         const deflectionRate =
-          totalCount > 0
-            ? Math.max(
-                0,
-                Math.min(100, Math.round((deflectedCount / totalCount) * 1000) / 10)
-              )
-            : null;
+          counts.total > 0 ? counts.deflectionRate : null;
 
         hasLoadedOnceRef.current = true;
         setMetrics({
-          totalCount,
-          activeCount,
-          aiCount,
-          waitingCount,
-          resolvedCount,
+          totalCount: counts.total,
+          activeCount: counts.active,
+          aiCount: counts.ai,
+          waitingCount: counts.waiting,
+          resolvedCount: counts.resolved,
           deflectedCount,
           deflectionRate,
           isLoaded: true,

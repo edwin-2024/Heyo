@@ -186,11 +186,16 @@ export function EmbedClient({
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const launcherButtonRef = useRef<HTMLButtonElement>(null);
+  const messageInputRef = useRef<HTMLInputElement>(null);
   const isNearBottomRef = useRef(true);
   const forceSmoothScrollRef = useRef(false);
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const awaitingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const openRaf1Ref = useRef<number | null>(null);
+  const openRaf2Ref = useRef<number | null>(null);
+  const wasExpandedRef = useRef(false);
   const isSendingRef = useRef(false);
   const hasFetchedConvRef = useRef(false);
   const lastTypingSentRef = useRef(0);
@@ -235,14 +240,26 @@ export function EmbedClient({
     }
   }, [activeConvFlagKey]);
 
-  // Cleanup timers on unmount
+  const cancelOpenRafs = useCallback(() => {
+    if (openRaf1Ref.current !== null) {
+      cancelAnimationFrame(openRaf1Ref.current);
+      openRaf1Ref.current = null;
+    }
+    if (openRaf2Ref.current !== null) {
+      cancelAnimationFrame(openRaf2Ref.current);
+      openRaf2Ref.current = null;
+    }
+  }, []);
+
+  // Cleanup timers and animation frames on unmount
   useEffect(() => {
     return () => {
       if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
       if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
       if (awaitingTimerRef.current) clearTimeout(awaitingTimerRef.current);
+      cancelOpenRafs();
     };
-  }, []);
+  }, [cancelOpenRafs]);
 
   // Host <-> Iframe postMessage handshake with scoped targetOrigin
   useEffect(() => {
@@ -536,6 +553,7 @@ export function EmbedClient({
       clearTimeout(closeTimerRef.current);
       closeTimerRef.current = null;
     }
+    cancelOpenRafs();
     setHasActivatedChat(true);
     setIsClosing(false);
     setIsPanelVisible(false);
@@ -543,20 +561,24 @@ export function EmbedClient({
     isNearBottomRef.current = true;
     postToParent({ type: "heyo:resize", expanded: true });
 
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
+    openRaf1Ref.current = requestAnimationFrame(() => {
+      openRaf1Ref.current = null;
+      openRaf2Ref.current = requestAnimationFrame(() => {
+        openRaf2Ref.current = null;
         setIsPanelVisible(true);
         const el = scrollContainerRef.current;
         if (el) el.scrollTop = el.scrollHeight;
+        messageInputRef.current?.focus({ preventScroll: true });
       });
     });
-  }, [postToParent]);
+  }, [cancelOpenRafs, postToParent]);
 
   const closeWidget = useCallback(() => {
     if (closeTimerRef.current) {
       clearTimeout(closeTimerRef.current);
       closeTimerRef.current = null;
     }
+    cancelOpenRafs();
     setIsClosing(true);
     setIsPanelVisible(false);
 
@@ -571,10 +593,40 @@ export function EmbedClient({
       closeTimerRef.current = null;
       postToParent({ type: "heyo:resize", expanded: false });
     }, exitDelay);
-  }, [postToParent]);
+  }, [cancelOpenRafs, postToParent]);
+
+  // Restore focus to launcher button only when transitioning from expanded -> collapsed
+  useEffect(() => {
+    const wasExpanded = wasExpandedRef.current;
+    wasExpandedRef.current = expanded;
+    if (wasExpanded && !expanded) {
+      const raf = requestAnimationFrame(() => {
+        launcherButtonRef.current?.focus({ preventScroll: true });
+      });
+      return () => cancelAnimationFrame(raf);
+    }
+  }, [expanded]);
+
+  // Allow Escape key to collapse the widget cleanly
+  useEffect(() => {
+    if (!expanded || isClosing) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeWidget();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [expanded, isClosing, closeWidget]);
 
   const handleStartNewConversation = () => {
     if (typeof window === "undefined") return;
+    cancelOpenRafs();
+    if (closeTimerRef.current) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
     try {
       localStorage.removeItem(activeConvFlagKey);
     } catch {
@@ -908,6 +960,7 @@ export function EmbedClient({
       {!expanded ? (
         <div className="h-full w-full flex items-center justify-center bg-transparent">
           <button
+            ref={launcherButtonRef}
             type="button"
             onClick={openWidget}
             aria-label="Open support chat"
@@ -928,6 +981,9 @@ export function EmbedClient({
         </div>
       ) : (
         <div
+          role="dialog"
+          aria-label={currentSettings.brandTitle || "Support chat"}
+          inert={isClosing}
           data-widget-theme={resolvedTheme}
           data-state={isPanelVisible && !isClosing ? "open" : "closed"}
           style={{
@@ -967,7 +1023,7 @@ export function EmbedClient({
                     onClick={handleRequestHuman}
                     disabled={isEscalating}
                     title="Talk to a human operator"
-                    className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/20 hover:bg-white/30 active:scale-95 text-[11px] text-white font-medium transition-[background-color,transform] duration-150 cursor-pointer disabled:opacity-50"
+                    className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/20 hover:bg-white/30 active:scale-95 motion-reduce:active:scale-100 text-[11px] text-white font-medium transition-[background-color,transform] duration-150 cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
                   >
                     <User className="h-3 w-3" />
                     <span>Talk to human</span>
@@ -977,7 +1033,7 @@ export function EmbedClient({
                 type="button"
                 onClick={closeWidget}
                 aria-label="Close chat"
-                className="rounded-full p-1.5 text-white/85 hover:text-white hover:bg-white/15 active:scale-95 transition-[background-color,color,transform] duration-150 cursor-pointer"
+                className="rounded-full p-1.5 text-white/85 hover:text-white hover:bg-white/15 active:scale-95 motion-reduce:active:scale-100 transition-[background-color,color,transform] duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -1106,7 +1162,7 @@ export function EmbedClient({
               <button
                 type="button"
                 onClick={() => scrollToLatest(true)}
-                className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 inline-flex items-center gap-1 px-3 py-1.5 rounded-full border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] text-[11px] font-medium shadow-md hover:opacity-95 active:scale-95 transition-[opacity,transform] duration-150 starting:opacity-0 starting:translate-y-2 motion-reduce:starting:translate-y-0 cursor-pointer"
+                className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 inline-flex items-center gap-1 px-3 py-1.5 rounded-full border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] text-[11px] font-medium shadow-md hover:opacity-95 active:scale-95 motion-reduce:active:scale-100 transition-[opacity,transform] duration-150 starting:opacity-0 starting:translate-y-2 motion-reduce:starting:translate-y-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--foreground)]/50"
               >
                 <span>Jump to latest</span>
                 <ArrowDown className="h-3 w-3" />
@@ -1129,7 +1185,7 @@ export function EmbedClient({
                       type="button"
                       onClick={() => handleSend(q)}
                       disabled={isSending}
-                      className="text-left text-xs px-2.5 py-1.5 rounded-xl border border-[var(--border)] bg-[var(--card)] text-[var(--card-foreground)] hover:bg-[var(--muted)] active:scale-[0.97] transition-[background-color,transform] duration-150 cursor-pointer shadow-2xs leading-tight disabled:opacity-50"
+                      className="text-left text-xs px-2.5 py-1.5 rounded-xl border border-[var(--border)] bg-[var(--card)] text-[var(--card-foreground)] hover:bg-[var(--muted)] active:scale-[0.97] motion-reduce:active:scale-100 transition-[background-color,transform] duration-150 cursor-pointer shadow-2xs leading-tight disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--foreground)]/50"
                     >
                       {q}
                     </button>
@@ -1148,6 +1204,7 @@ export function EmbedClient({
           {/* Input Area — stays enabled & focused even while sending */}
           <div className="border-t border-[var(--border)] bg-[var(--background)] p-3 flex items-center gap-2 shrink-0">
             <input
+              ref={messageInputRef}
               type="text"
               value={input}
               onChange={(e) => {
@@ -1169,7 +1226,7 @@ export function EmbedClient({
               onClick={() => void handleSend()}
               disabled={!input.trim() || isSending}
               aria-label="Send message"
-              className="flex h-8 w-8 items-center justify-center rounded-full text-white shadow-xs transition-[opacity,transform] duration-150 hover:opacity-90 active:scale-95 disabled:opacity-40 cursor-pointer shrink-0"
+              className="flex h-8 w-8 items-center justify-center rounded-full text-white shadow-xs transition-[opacity,transform] duration-150 hover:opacity-90 active:scale-95 motion-reduce:active:scale-100 disabled:opacity-40 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--foreground)]/50"
               style={{ backgroundColor: currentSettings.primaryColor }}
             >
               <Send className="h-3.5 w-3.5" />

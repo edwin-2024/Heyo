@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { signOut, useSession } from "@/lib/auth/client";
@@ -142,6 +142,7 @@ interface SidebarContentProps {
   isLoggingOut: boolean;
   onToggleCollapse?: (collapsed: boolean) => void;
   onCloseMobileDrawer?: () => void;
+  closeButtonRef?: React.RefObject<HTMLButtonElement | null>;
   onOpenRenameWorkspace: () => void;
   onOpenEditProfile: () => void;
   onSignOut: () => void;
@@ -162,6 +163,7 @@ function SidebarContent({
   isLoggingOut,
   onToggleCollapse,
   onCloseMobileDrawer,
+  closeButtonRef,
   onOpenRenameWorkspace,
   onOpenEditProfile,
   onSignOut,
@@ -217,10 +219,11 @@ function SidebarContent({
 
         {isMobileDrawer ? (
           <Button
+            ref={closeButtonRef}
             variant="ghost"
             size="icon"
             onClick={onCloseMobileDrawer}
-            className="h-8 w-8 text-muted-foreground hover:text-foreground cursor-pointer"
+            className="h-8 w-8 text-muted-foreground hover:text-foreground cursor-pointer focus-visible:ring-2"
             aria-label="Close navigation drawer"
           >
             <X className="h-4 w-4" />
@@ -545,6 +548,36 @@ function DashboardShellInner({
     avatarUrl?: string | null;
   }>({});
 
+  const mobileMenuButtonRef = useRef<HTMLButtonElement>(null);
+  const mobileDrawerCloseRef = useRef<HTMLButtonElement>(null);
+  const prevMobileMenuOpenRef = useRef(false);
+  const skipMobileFocusRestoreRef = useRef(false);
+
+  // Move focus into mobile drawer when opened and restore to trigger when closed
+  useEffect(() => {
+    const wasOpen = prevMobileMenuOpenRef.current;
+    prevMobileMenuOpenRef.current = isMobileMenuOpen;
+
+    if (isMobileMenuOpen) {
+      skipMobileFocusRestoreRef.current = false;
+      const raf = requestAnimationFrame(() => {
+        mobileDrawerCloseRef.current?.focus();
+      });
+      return () => cancelAnimationFrame(raf);
+    }
+
+    if (wasOpen) {
+      const shouldSkip = skipMobileFocusRestoreRef.current;
+      skipMobileFocusRestoreRef.current = false;
+      if (!shouldSkip && typeof window !== "undefined" && window.innerWidth < 768) {
+        const raf = requestAnimationFrame(() => {
+          mobileMenuButtonRef.current?.focus();
+        });
+        return () => cancelAnimationFrame(raf);
+      }
+    }
+  }, [isMobileMenuOpen]);
+
   // Auto-close mobile drawer on route navigation
   useEffect(() => {
     setIsMobileMenuOpen(false);
@@ -721,6 +754,7 @@ function DashboardShellInner({
 
         {/* Mobile Slide-Over Sidebar Drawer (< md) */}
         <aside
+          id="mobile-dashboard-drawer"
           aria-label="Mobile Navigation Drawer"
           aria-hidden={!isMobileMenuOpen}
           inert={!isMobileMenuOpen}
@@ -744,13 +778,16 @@ function DashboardShellInner({
             userAvatar={userAvatar}
             userInitials={userInitials || "OP"}
             isLoggingOut={isLoggingOut}
+            closeButtonRef={mobileDrawerCloseRef}
             onCloseMobileDrawer={() => setIsMobileMenuOpen(false)}
             onOpenRenameWorkspace={() => {
+              skipMobileFocusRestoreRef.current = true;
               setIsMobileMenuOpen(false);
               setNewWorkspaceName(workspaceName);
               setIsRenameWorkspaceOpen(true);
             }}
             onOpenEditProfile={() => {
+              skipMobileFocusRestoreRef.current = true;
               setIsMobileMenuOpen(false);
               setIsEditProfileOpen(true);
             }}
@@ -761,6 +798,7 @@ function DashboardShellInner({
         {/* Desktop Left Sidebar Navigation (md+) */}
         <aside
           aria-label="Sidebar Navigation"
+          inert={isMobileMenuOpen}
           className={cn(
             "hidden md:flex flex-col shrink-0 border-r border-border bg-card/85 backdrop-blur-xl z-20 select-none transition-[width] duration-200 [transition-timing-function:cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none",
             isCollapsed ? "w-[68px]" : "w-64"
@@ -789,17 +827,22 @@ function DashboardShellInner({
         </aside>
 
         {/* Main Work Area */}
-        <div className="flex-1 min-w-0 flex flex-col overflow-hidden bg-background z-10">
+        <div
+          inert={isMobileMenuOpen}
+          className="flex-1 min-w-0 flex flex-col overflow-hidden bg-background z-10"
+        >
           {/* Top App Bar */}
           <header className="h-16 flex items-center justify-between gap-3 px-4 sm:px-6 border-b border-border bg-background/80 backdrop-blur-md shrink-0">
             <div className="flex items-center gap-2.5 min-w-0 flex-1">
               <Button
+                ref={mobileMenuButtonRef}
                 type="button"
                 variant="outline"
                 size="icon"
                 onClick={() => setIsMobileMenuOpen(true)}
-                className="md:hidden h-8 w-8 shrink-0 cursor-pointer"
+                className="md:hidden h-8 w-8 shrink-0 cursor-pointer focus-visible:ring-2"
                 aria-label="Open navigation menu"
+                aria-controls="mobile-dashboard-drawer"
                 aria-expanded={isMobileMenuOpen}
               >
                 <Menu className="h-4 w-4" />

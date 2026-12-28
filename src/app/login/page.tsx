@@ -1,14 +1,23 @@
 "use client";
 
-import React, { useState, useEffect, Suspense } from "react";
+import React, { useState, useEffect, useCallback, Suspense } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { signIn, useSession } from "@/lib/auth/client";
 import { startGoogleOAuth } from "@/lib/auth/social";
+import { AuthShowcasePanel } from "@/components/landing/AuthShowcasePanel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter } from "@/components/ui/card";
+import {
+  Card,
+  CardHeader,
+  CardTitle,
+  CardDescription,
+  CardContent,
+  CardFooter,
+} from "@/components/ui/card";
+import { cn } from "@/lib/utils";
 import { ArrowLeft, Loader2, AlertCircle, KeyRound } from "lucide-react";
 
 function LoginForm() {
@@ -21,9 +30,19 @@ function LoginForm() {
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isUnverified, setIsUnverified] = useState(false);
+  const [isShaking, setIsShaking] = useState(false);
+
+  const triggerShake = useCallback(() => {
+    setIsShaking(false);
+    requestAnimationFrame(() => {
+      setIsShaking(true);
+    });
+  }, []);
 
   useEffect(() => {
-    const isEmailVerified = Boolean((session?.user as any)?.emailVerified);
+    const isEmailVerified = Boolean(
+      (session?.user as { emailVerified?: boolean } | undefined)?.emailVerified
+    );
     if (session?.user && isEmailVerified && !isSessionLoading) {
       router.replace("/dashboard");
     }
@@ -46,6 +65,7 @@ function LoginForm() {
 
     if (password.length < 8) {
       setErrorMessage("Password must be at least 8 characters long.");
+      triggerShake();
       return;
     }
 
@@ -78,12 +98,14 @@ function LoginForm() {
         } else {
           setErrorMessage(res.error.message || "Invalid credentials. Please try again.");
         }
+        triggerShake();
       } else {
         router.push("/dashboard");
       }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "An unexpected error occurred.";
       setErrorMessage(message);
+      triggerShake();
     } finally {
       setIsLoading(false);
     }
@@ -99,30 +121,20 @@ function LoginForm() {
     );
     if (!result.ok) {
       setErrorMessage(result.error);
+      triggerShake();
       setIsGoogleLoading(false);
     }
   };
 
   return (
-    <div className="relative min-h-screen w-full flex flex-col lg:flex-row bg-background text-foreground transition-colors selection:bg-primary/20 selection:text-foreground overflow-x-hidden">
+    <div className="relative min-h-dvh w-full flex flex-col lg:flex-row bg-background text-foreground transition-colors duration-150 selection:bg-primary/20 selection:text-foreground overflow-x-hidden">
       {/* Background grain texture */}
       <div className="grain dark:opacity-[0.035] opacity-[0.015]" aria-hidden="true" />
 
-      {/* Top back navigation */}
-      <div className="absolute top-6 left-6 z-30">
-        <Link
-          href="/"
-          className="inline-flex items-center gap-2 text-xs text-muted-foreground hover:text-foreground transition-colors bg-card/60 backdrop-blur-md border border-border px-3 py-1.5 rounded-full shadow-sm"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" />
-          <span>Back to Heyo</span>
-        </Link>
-      </div>
-
       {/* LEFT COLUMN: Auth Form Area */}
-      <div className="w-full lg:w-1/2 min-h-screen flex flex-col justify-between px-6 sm:px-12 lg:px-16 py-12 z-20">
-        {/* Top Spacer / Brand */}
-        <div className="pt-8 sm:pt-4">
+      <div className="w-full lg:w-1/2 min-h-dvh flex flex-col justify-between px-4 sm:px-10 lg:px-14 py-6 sm:py-8 z-20">
+        {/* Top Bar: Brand + Back Link (never overlaps on 375px mobile or 720p desktop) */}
+        <div className="flex items-center justify-between gap-3">
           <Link href="/" className="inline-flex items-center gap-2.5 group">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-sm">
               <svg
@@ -142,26 +154,40 @@ function LoginForm() {
               Heyo<span className="font-normal text-muted-foreground">.ai</span>
             </span>
           </Link>
+
+          <Link
+            href="/"
+            className="inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors duration-150 ease-[var(--ease-out)] bg-card/70 backdrop-blur-md border border-border px-3 py-1.5 rounded-full shadow-xs"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>Back to Heyo</span>
+          </Link>
         </div>
 
         {/* Center Card */}
-        <div className="w-full max-w-md mx-auto my-8">
-          <Card className="border-border bg-card/90 backdrop-blur-xl shadow-2xl relative overflow-hidden">
+        <div className="w-full max-w-md mx-auto my-6 lg:my-auto py-2">
+          <Card
+            onAnimationEnd={() => setIsShaking(false)}
+            className={cn(
+              "border-border bg-card/90 backdrop-blur-xl shadow-2xl relative overflow-hidden",
+              isShaking && "auth-shake"
+            )}
+          >
             {/* Subtle top edge liquid shine reflection */}
-            <div className="absolute inset-x-0 top-0 h-[1px] bg-gradient-to-r from-transparent via-white/30 to-transparent" />
+            <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-foreground/25 to-transparent" />
 
             <CardHeader className="space-y-1.5 pb-4">
               <div className="flex items-center justify-between mb-1">
                 <span className="text-[10px] font-pixel text-muted-foreground uppercase tracking-wider">
                   AUTH // OPERATOR GATE
                 </span>
-                <span className="flex h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+                <span className="flex h-2 w-2 rounded-full bg-emerald-500" />
               </div>
               <CardTitle className="text-2xl font-medium tracking-tight">
                 Welcome back
               </CardTitle>
               <CardDescription className="text-xs text-muted-foreground">
-                Sign in to your operator workspace to manage autonomous AI agents and live chats.
+                Sign in to your Operator Workspace to manage your AI Agent and live Visitor Conversations.
               </CardDescription>
             </CardHeader>
 
@@ -186,14 +212,14 @@ function LoginForm() {
               <Button
                 type="button"
                 variant="outline"
-                className="w-full h-10 border-input bg-background/80 hover:bg-accent text-foreground transition flex items-center justify-center gap-2.5 text-xs font-medium cursor-pointer shadow-sm"
+                className="w-full h-10 border-input bg-background/80 hover:bg-accent text-foreground flex items-center justify-center gap-2.5 text-xs font-medium shadow-sm"
                 onClick={handleGoogleSignIn}
                 disabled={isGoogleLoading || isLoading}
               >
                 {isGoogleLoading ? (
                   <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
                 ) : (
-                  <svg className="h-4 w-4" viewBox="0 0 24 24">
+                  <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
                     <path
                       fill="currentColor"
                       d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
@@ -221,14 +247,16 @@ function LoginForm() {
                 </div>
                 <div className="relative flex justify-center text-[10px] uppercase tracking-wider">
                   <span className="bg-card px-2.5 text-muted-foreground font-mono">
-                    or with operator credentials
+                    or with Operator credentials
                   </span>
                 </div>
               </div>
 
               <form onSubmit={handleSubmit} className="space-y-3.5">
                 <div className="space-y-1.5">
-                  <Label htmlFor="email" className="text-xs">Email Address</Label>
+                  <Label htmlFor="email" className="text-xs">
+                    Email Address
+                  </Label>
                   <Input
                     id="email"
                     type="email"
@@ -243,7 +271,9 @@ function LoginForm() {
 
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
-                    <Label htmlFor="password" className="text-xs">Password</Label>
+                    <Label htmlFor="password" className="text-xs">
+                      Password
+                    </Label>
                   </div>
                   <Input
                     id="password"
@@ -278,12 +308,12 @@ function LoginForm() {
 
             <CardFooter className="flex flex-col space-y-2 border-t border-border pt-4 text-center">
               <p className="text-xs text-muted-foreground">
-                Don&apos;t have an account yet?{" "}
+                Don&apos;t have a Workspace yet?{" "}
                 <Link
                   href="/signup"
                   className="text-foreground hover:underline font-semibold"
                 >
-                  Create workspace
+                  Create Workspace
                 </Link>
               </p>
             </CardFooter>
@@ -294,39 +324,34 @@ function LoginForm() {
         <div className="text-center sm:text-left text-[11px] text-muted-foreground flex flex-col sm:flex-row items-center justify-between gap-2 border-t border-border/50 pt-4">
           <span>&copy; {new Date().getFullYear()} Heyo Technologies Inc.</span>
           <div className="flex items-center gap-4">
-            <Link href="/" className="hover:text-foreground transition">Privacy</Link>
-            <Link href="/" className="hover:text-foreground transition">Terms</Link>
-            <Link href="/" className="hover:text-foreground transition">Security</Link>
+            <Link href="/" className="hover:text-foreground transition-colors duration-150">
+              Privacy
+            </Link>
+            <Link href="/" className="hover:text-foreground transition-colors duration-150">
+              Terms
+            </Link>
+            <Link href="/" className="hover:text-foreground transition-colors duration-150">
+              Security
+            </Link>
           </div>
         </div>
       </div>
 
-      {/* RIGHT COLUMN: Ambient Architectural Visual */}
-      <div className="hidden lg:flex w-1/2 bg-muted/30 border-l border-border flex-col justify-center items-center p-12 relative overflow-hidden">
-        <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-primary/10 rounded-full blur-3xl pointer-events-none" />
-        <div className="absolute bottom-1/4 right-1/4 w-80 h-80 bg-blue-500/10 rounded-full blur-3xl pointer-events-none" />
-
-        <div className="max-w-md w-full space-y-6 relative z-10">
-          <div className="space-y-2">
-            <span className="text-[10px] font-pixel text-primary uppercase tracking-widest">
-              Intercom-Grade Reliability
-            </span>
-            <h2 className="text-2xl font-medium tracking-tight text-foreground">
-              Real-time messaging, deterministic guardrails.
-            </h2>
-            <p className="text-xs text-muted-foreground leading-relaxed">
-              Log in to review live visitor inquiries, inspect RAG embeddings, or intervene in high-stakes conversations with seamless zero-downtime operator handoff.
-            </p>
-          </div>
-        </div>
-      </div>
+      {/* RIGHT COLUMN: Unified Monochrome Architectural Preview */}
+      <AuthShowcasePanel contextLabel="OPERATOR CONSOLE" />
     </div>
   );
 }
 
 export default function LoginPage() {
   return (
-    <Suspense fallback={<div className="min-h-screen bg-background" />}>
+    <Suspense
+      fallback={
+        <div className="min-h-dvh w-full flex items-center justify-center bg-background">
+          <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+        </div>
+      }
+    >
       <LoginForm />
     </Suspense>
   );

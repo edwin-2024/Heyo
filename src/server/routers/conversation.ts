@@ -99,6 +99,14 @@ export const conversationRouter = {
       const vToken = deriveVisitorToken(workspaceId, conversationId, visitorToken);
       const effectiveConvId = deriveEffectiveConversationId(workspaceId, conversationId);
 
+      // 0. Reject unauthenticated non-visitor senders before touching Postgres in production.
+      if (sender !== "visitor" && process.env.NODE_ENV === "production") {
+        const userId = await getSessionUserId();
+        if (!userId) {
+          throw new ORPCError("UNAUTHORIZED", { message: "Unauthorized" });
+        }
+      }
+
       // 1. Verify workspace exists and prefetch widget settings (never auto-create workspaces).
       const workspace = await prisma.workspace.findUnique({
         where: { id: workspaceId },

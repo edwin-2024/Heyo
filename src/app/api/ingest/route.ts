@@ -55,7 +55,7 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         success: false,
-        error: error instanceof Error ? error.message : "Failed to ingest document",
+        error: "Failed to ingest document",
       },
       { status: 500 }
     );

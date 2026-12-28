@@ -111,17 +111,20 @@ export function canAccessWorkspace(
  * Fails closed in production for missing sessions or non-matching owners.
  */
 export async function requireWorkspaceOwner(workspaceId: string) {
-  const [workspace, userId] = await Promise.all([
-    prisma.workspace.findUnique({
-      where: { id: workspaceId },
-      select: {
-        id: true,
-        name: true,
-        ownerUserId: true,
-      },
-    }),
-    getSessionUserId(),
-  ]);
+  // Check session first so unauthenticated callers fail fast with 401 without querying Postgres.
+  const userId = await getSessionUserId();
+  if (!userId && process.env.NODE_ENV === "production") {
+    throw new ORPCError("UNAUTHORIZED", { message: "Unauthorized" });
+  }
+
+  const workspace = await prisma.workspace.findUnique({
+    where: { id: workspaceId },
+    select: {
+      id: true,
+      name: true,
+      ownerUserId: true,
+    },
+  });
 
   if (!workspace) {
     throw new ORPCError("NOT_FOUND", { message: "Workspace not found" });

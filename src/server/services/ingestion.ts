@@ -1,9 +1,24 @@
-import crypto from "crypto";
+import crypto from "node:crypto";
+import { Prisma } from "@prisma/client";
 import { extractText } from "unpdf";
 import { getEncoding } from "js-tiktoken";
-import { prisma, ensureHnswIndex } from "@/server/db";
+import { prisma } from "@/server/db";
+import { broadcastToPartyKit } from "@/server/party";
 import { getDocumentBuffer } from "@/server/storage";
 import { generateEmbeddings } from "./embedding";
+
+const CHUNK_SIZE = 500;
+const CHUNK_OVERLAP = 50;
+const INSERT_BATCH_SIZE = 50;
+
+let cachedEncoder: ReturnType<typeof getEncoding> | null = null;
+
+function getTokenEncoder() {
+  if (!cachedEncoder) {
+    cachedEncoder = getEncoding("cl100k_base");
+  }
+  return cachedEncoder;
+}
 
 /**
  * Extracts plain text from document buffers based on MIME type or file extension.
@@ -36,13 +51,13 @@ export function chunkText(
     return [];
   }
 
-  const enc = getEncoding("cl100k_base");
+  const enc = getTokenEncoder();
   const tokens = enc.encode(trimmed);
   if (tokens.length === 0) {
     return [];
   }
 
-  if (tokens.length <= 500) {
+  if (tokens.length <= CHUNK_SIZE) {
     return [
       {
         chunkIndex: 0,
@@ -52,13 +67,11 @@ export function chunkText(
     ];
   }
 
-  const CHUNK_SIZE = 500;
-  const CHUNK_OVERLAP = 50;
-  const STEP = CHUNK_SIZE - CHUNK_OVERLAP; // 450 tokens
+  const step = CHUNK_SIZE - CHUNK_OVERLAP;
   const chunks: { chunkIndex: number; content: string; tokenCount: number }[] = [];
   let chunkIndex = 0;
 
-  for (let start = 0; start < tokens.length; start += STEP) {
+  for (let start = 0; start < tokens.length; start += step) {
     const end = Math.min(start + CHUNK_SIZE, tokens.length);
     const chunkTokens = tokens.slice(start, end);
     const content = enc.decode(chunkTokens);
@@ -79,9 +92,15 @@ export function chunkText(
 /**
  * Uses Groq to extract 3-4 natural visitor questions based on uploaded document content.
  */
-async function generateSuggestedQuestions(chunks: { content: string }[]): Promise<string[]> {
+async function generateSuggestedQuestions(
+  chunks: { content: string }[]
+): Promise<string[]> {
   const apiKey = process.env.GROQ_API_KEY;
-  const sampleText = chunks.slice(0, 4).map((c) => c.content).join("\n\n").slice(0, 3000);
+  const sampleText = chunks
+    .slice(0, 4)
+    .map((c) => c.content)
+    .join("\n\n")
+    .slice(0, 3000);
 
   if (!apiKey || !sampleText.trim()) {
     return [];
@@ -110,20 +129,26 @@ async function generateSuggestedQuestions(chunks: { content: string }[]): Promis
           },
         ],
       }),
+      signal: AbortSignal.timeout(10_000),
     });
 
     if (!res.ok) {
-      console.warn(`[Ingestion] Groq suggested question generation status: ${res.status}`);
+      console.warn(
+        `[Ingestion] Groq suggested question generation status: ${res.status}`
+      );
       return [];
     }
 
-    const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+    const data = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
     const content = data.choices?.[0]?.message?.content;
     if (!content) return [];
 
-    const parsed = JSON.parse(content) as { questions?: string[] };
+    const parsed = JSON.parse(content) as { questions?: unknown };
     if (Array.isArray(parsed.questions)) {
       return parsed.questions
+        .filter((q): q is string => typeof q === "string")
         .map((q) => q.trim())
         .filter((q) => q.length > 5 && q.endsWith("?"))
         .slice(0, 4);
@@ -137,13 +162,12 @@ async function generateSuggestedQuestions(chunks: { content: string }[]): Promis
 
 /**
  * Coordinates end-to-end ingestion of a document:
- * 1. Fetches document record
- * 2. Fetches buffer from Neon Object Storage
- * 3. Extracts text and chunks into 500-token blocks
- * 4. Generates 384d vector embeddings via Cloudflare Workers AI
- * 5. Persists vectors to Neon Postgres DocumentChunk table
- * 6. Marks Document as READY
- * 7. Automatically extracts and populates suggested prompts/questions into widget settings
+ * 1. Atomically claims document (skips duplicate concurrent ingestion).
+ * 2. Fetches buffer from Neon Object Storage.
+ * 3. Extracts text and chunks into 500-token blocks.
+ * 4. Generates 384d vector embeddings before modifying stored chunks.
+ * 5. Atomically replaces DocumentChunk rows in batched parameterized inserts and marks READY.
+ * 6. Auto-populates suggested questions and broadcasts `settings:updated`.
  */
 export async function ingestDocument({
   workspaceId,
@@ -152,6 +176,32 @@ export async function ingestDocument({
   workspaceId: string;
   documentId: string;
 }): Promise<{ success: boolean; chunksCount: number }> {
+  // Atomic claim guard prevents duplicate concurrent ingestion of the same document.
+  const claim = await prisma.document.updateMany({
+    where: {
+      id: documentId,
+      workspaceId,
+      status: { not: "PROCESSING" },
+    },
+    data: {
+      status: "PROCESSING",
+      updatedAt: new Date(),
+    },
+  });
+
+  if (claim.count === 0) {
+    const existing = await prisma.document.findUnique({
+      where: { id: documentId },
+      select: { id: true, workspaceId: true, status: true, chunksCount: true },
+    });
+
+    if (!existing || existing.workspaceId !== workspaceId) {
+      throw new Error(`Document not found: ${documentId} for workspace: ${workspaceId}`);
+    }
+
+    return { success: false, chunksCount: existing.chunksCount };
+  }
+
   const document = await prisma.document.findUnique({
     where: { id: documentId },
   });
@@ -159,11 +209,6 @@ export async function ingestDocument({
   if (!document || document.workspaceId !== workspaceId) {
     throw new Error(`Document not found: ${documentId} for workspace: ${workspaceId}`);
   }
-
-  await prisma.document.update({
-    where: { id: documentId },
-    data: { status: "PROCESSING" },
-  });
 
   try {
     const buffer = await getDocumentBuffer(document.storagePath);
@@ -173,48 +218,50 @@ export async function ingestDocument({
     if (chunks.length === 0) {
       await prisma.document.update({
         where: { id: documentId },
-        data: { status: "FAILED", chunksCount: 0 },
+        data: { status: "FAILED", chunksCount: 0, updatedAt: new Date() },
       });
       return { success: false, chunksCount: 0 };
     }
 
-    // Clean up any existing chunks if re-ingesting
-    await prisma.documentChunk.deleteMany({
-      where: { documentId },
-    });
-
+    // Compute embeddings BEFORE deleting existing chunks so failures never lose live RAG data.
     const embeddings = await generateEmbeddings(chunks.map((c) => c.content));
-    await ensureHnswIndex();
 
-    for (let i = 0; i < chunks.length; i++) {
-      const chunk = chunks[i];
-      const vector = embeddings[i];
-      const vectorStr = `[${vector.join(",")}]`;
-      const chunkId = crypto.randomUUID();
-
-      await prisma.$executeRawUnsafe(
-        `INSERT INTO "DocumentChunk" ("id", "workspaceId", "documentId", "chunkIndex", "content", "embedding", "tokenCount", "createdAt")
-         VALUES ($1, $2, $3, $4, $5, $6::vector, $7, NOW())`,
-        chunkId,
-        workspaceId,
-        documentId,
-        chunk.chunkIndex,
-        chunk.content,
-        vectorStr,
-        chunk.tokenCount
+    if (embeddings.length !== chunks.length) {
+      throw new Error(
+        `Embedding count mismatch: expected ${chunks.length}, got ${embeddings.length}`
       );
     }
 
-    await prisma.document.update({
-      where: { id: documentId },
-      data: {
-        status: "READY",
-        chunksCount: chunks.length,
-        updatedAt: new Date(),
-      },
+    await prisma.$transaction(async (tx) => {
+      await tx.documentChunk.deleteMany({
+        where: { documentId },
+      });
+
+      for (let i = 0; i < chunks.length; i += INSERT_BATCH_SIZE) {
+        const batch = chunks.slice(i, i + INSERT_BATCH_SIZE);
+        const rows = batch.map((chunk, offset) => {
+          const vector = embeddings[i + offset];
+          const vectorStr = `[${vector.join(",")}]`;
+          const chunkId = crypto.randomUUID();
+          return Prisma.sql`(${chunkId}, ${workspaceId}, ${documentId}, ${chunk.chunkIndex}, ${chunk.content}, ${vectorStr}::vector, ${chunk.tokenCount}, NOW())`;
+        });
+
+        await tx.$executeRaw(
+          Prisma.sql`INSERT INTO "DocumentChunk" ("id", "workspaceId", "documentId", "chunkIndex", "content", "embedding", "tokenCount", "createdAt") VALUES ${Prisma.join(rows)}`
+        );
+      }
+
+      await tx.document.update({
+        where: { id: documentId },
+        data: {
+          status: "READY",
+          chunksCount: chunks.length,
+          updatedAt: new Date(),
+        },
+      });
     });
 
-    // Auto-populate suggested questions into WidgetSettings from the ingested document
+    // Auto-populate suggested questions into WidgetSettings without failing ingestion on error.
     try {
       const generatedQuestions = await generateSuggestedQuestions(chunks);
       if (generatedQuestions.length > 0) {
@@ -225,12 +272,20 @@ export async function ingestDocument({
         let currentList: string[] = [];
         if (settings?.suggestedQuestions) {
           try {
-            currentList = JSON.parse(settings.suggestedQuestions);
-          } catch {}
+            const parsed: unknown = JSON.parse(settings.suggestedQuestions);
+            if (Array.isArray(parsed)) {
+              currentList = parsed.filter((q): q is string => typeof q === "string");
+            }
+          } catch {
+            currentList = [];
+          }
         }
 
-        const combined = Array.from(new Set([...currentList, ...generatedQuestions])).slice(0, 4);
-        await prisma.widgetSettings.upsert({
+        const combined = Array.from(
+          new Set([...currentList, ...generatedQuestions])
+        ).slice(0, 4);
+
+        const updatedSettings = await prisma.widgetSettings.upsert({
           where: { workspaceId },
           update: {
             suggestedQuestions: JSON.stringify(combined),
@@ -240,9 +295,20 @@ export async function ingestDocument({
             suggestedQuestions: JSON.stringify(combined),
           },
         });
+
+        await broadcastToPartyKit(`settings_${workspaceId}`, {
+          type: "settings:updated",
+          payload: {
+            workspaceId,
+            settings: updatedSettings,
+          },
+        });
       }
     } catch (suggestErr) {
-      console.warn("[Ingestion] Could not auto-populate suggested questions:", suggestErr);
+      console.warn(
+        "[Ingestion] Could not auto-populate suggested questions:",
+        suggestErr
+      );
     }
 
     return { success: true, chunksCount: chunks.length };
@@ -251,7 +317,7 @@ export async function ingestDocument({
     await prisma.document
       .update({
         where: { id: documentId },
-        data: { status: "FAILED" },
+        data: { status: "FAILED", updatedAt: new Date() },
       })
       .catch((err) => console.error("Failed to update status to FAILED:", err));
     throw error;

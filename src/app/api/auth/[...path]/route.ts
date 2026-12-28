@@ -6,85 +6,83 @@ export const dynamic = "force-dynamic";
 
 const rawHandlers = auth.handler();
 
+type AuthRouteMethod = keyof typeof rawHandlers;
+type AuthHandlerContext = { params: Promise<{ path: string[] }> };
+
 /**
- * Robust handler wrapper with automatic retry for transient Neon Auth cloud cold-starts or timeouts (UND_ERR_CONNECT_TIMEOUT).
+ * Retries only idempotent GET/HEAD requests on transient Neon Auth upstream
+ * cold-starts or 502 timeouts. Non-idempotent mutations pass through once
+ * without buffering request bodies.
  */
-async function handleWithRetry(
-  method: "GET" | "POST" | "PUT" | "DELETE" | "PATCH",
+async function handleIdempotentWithRetry(
+  method: "GET",
   request: NextRequest,
-  context: unknown
+  context: AuthHandlerContext
 ): Promise<Response> {
   const handler = rawHandlers[method];
   if (!handler) {
     return NextResponse.json({ error: "Method not allowed" }, { status: 405 });
   }
 
-  // Clone request body buffer upfront in case a retry is needed for POST/PUT
-  let reqToPass = request;
-  let bodyBuffer: ArrayBuffer | null = null;
-  if (method !== "GET" && request.body) {
-    bodyBuffer = await request.arrayBuffer();
-    reqToPass = new NextRequest(request.url, {
-      method: request.method,
-      headers: request.headers,
-      body: bodyBuffer,
-    });
-  }
-
   const maxRetries = 2;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
-      const response = await handler(reqToPass, context as any);
-      // If Neon Auth returned a 502 Bad Gateway due to upstream connect timeout, retry once
+      const response = await handler(request, context);
       if (response.status === 502 && attempt < maxRetries) {
-        console.warn(`[auth-proxy] Neon Auth returned 502 on ${request.url}, retrying attempt ${attempt + 1}...`);
-        await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
-        if (bodyBuffer) {
-          reqToPass = new NextRequest(request.url, {
-            method: request.method,
-            headers: request.headers,
-            body: bodyBuffer,
-          });
-        }
+        console.warn(
+          `[auth-proxy] Neon Auth returned 502 on ${request.url}, retrying attempt ${attempt + 1}...`
+        );
+        await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
         continue;
       }
       return response;
     } catch (err) {
       if (attempt < maxRetries) {
-        console.warn(`[auth-proxy] Transient error on ${request.url}, retrying attempt ${attempt + 1}...`, err);
-        await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
-        if (bodyBuffer) {
-          reqToPass = new NextRequest(request.url, {
-            method: request.method,
-            headers: request.headers,
-            body: bodyBuffer,
-          });
-        }
+        console.warn(
+          `[auth-proxy] Transient error on ${request.url}, retrying attempt ${attempt + 1}...`,
+          err
+        );
+        await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
         continue;
       }
       throw err;
     }
   }
 
-  return NextResponse.json({ error: "Service temporarily unavailable. Please retry." }, { status: 502 });
+  return NextResponse.json(
+    { error: "Service temporarily unavailable. Please retry." },
+    { status: 502 }
+  );
 }
 
-export async function GET(request: NextRequest, context: unknown) {
-  return handleWithRetry("GET", request, context);
+async function handlePassthrough(
+  method: AuthRouteMethod,
+  request: NextRequest,
+  context: AuthHandlerContext
+): Promise<Response> {
+  const handler = rawHandlers[method];
+  if (!handler) {
+    return NextResponse.json({ error: "Method not allowed" }, { status: 405 });
+  }
+  return handler(request, context);
 }
 
-export async function POST(request: NextRequest, context: unknown) {
-  return handleWithRetry("POST", request, context);
+export async function GET(request: NextRequest, context: AuthHandlerContext) {
+  return handleIdempotentWithRetry("GET", request, context);
 }
 
-export async function PUT(request: NextRequest, context: unknown) {
-  return handleWithRetry("PUT", request, context);
+export async function POST(request: NextRequest, context: AuthHandlerContext) {
+  return handlePassthrough("POST", request, context);
 }
 
-export async function DELETE(request: NextRequest, context: unknown) {
-  return handleWithRetry("DELETE", request, context);
+export async function PUT(request: NextRequest, context: AuthHandlerContext) {
+  return handlePassthrough("PUT", request, context);
 }
 
-export async function PATCH(request: NextRequest, context: unknown) {
-  return handleWithRetry("PATCH", request, context);
+export async function DELETE(request: NextRequest, context: AuthHandlerContext) {
+  return handlePassthrough("DELETE", request, context);
+}
+
+export async function PATCH(request: NextRequest, context: AuthHandlerContext) {
+  return handlePassthrough("PATCH", request, context);
 }

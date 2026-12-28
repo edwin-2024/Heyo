@@ -1,28 +1,33 @@
 import { z } from "zod";
+import { ORPCError } from "@orpc/server";
 import { pub } from "@/server/orpc";
 import { prisma } from "@/server/db";
+import { requireWorkspaceOwner } from "@/server/auth-helpers";
 import {
   getPresignedDocumentUploadUrl,
   deleteDocumentObject,
 } from "@/server/storage";
 import { ingestDocument } from "@/server/services/ingestion";
 
+const MAX_DOCUMENT_SIZE_BYTES = 10 * 1024 * 1024;
+
 export const documentRouter = {
   getUploadUrl: pub
     .input(
       z.object({
-        workspaceId: z.string(),
-        fileName: z.string(),
-        contentType: z.string(),
-        fileSize: z.number(),
+        workspaceId: z.string().min(1),
+        fileName: z.string().min(1).max(255),
+        contentType: z.string().min(1).max(120),
+        fileSize: z
+          .number()
+          .int()
+          .positive()
+          .max(MAX_DOCUMENT_SIZE_BYTES, "File size exceeds 10MB limit."),
       })
     )
     .handler(async ({ input }) => {
       const { workspaceId, fileName, contentType, fileSize } = input;
-
-      if (fileSize > 10 * 1024 * 1024) {
-        throw new Error("File size exceeds 10MB limit.");
-      }
+      await requireWorkspaceOwner(workspaceId);
 
       const { uploadUrl, objectKey } = await getPresignedDocumentUploadUrl({
         workspaceId,
@@ -53,11 +58,13 @@ export const documentRouter = {
   ingest: pub
     .input(
       z.object({
-        workspaceId: z.string(),
-        documentId: z.string(),
+        workspaceId: z.string().min(1),
+        documentId: z.string().min(1),
       })
     )
     .handler(async ({ input }) => {
+      await requireWorkspaceOwner(input.workspaceId);
+
       const result = await ingestDocument({
         workspaceId: input.workspaceId,
         documentId: input.documentId,
@@ -72,10 +79,12 @@ export const documentRouter = {
   listDocuments: pub
     .input(
       z.object({
-        workspaceId: z.string(),
+        workspaceId: z.string().min(1),
       })
     )
     .handler(async ({ input }) => {
+      await requireWorkspaceOwner(input.workspaceId);
+
       return prisma.document.findMany({
         where: { workspaceId: input.workspaceId },
         orderBy: { createdAt: "desc" },
@@ -85,17 +94,19 @@ export const documentRouter = {
   deleteDocument: pub
     .input(
       z.object({
-        workspaceId: z.string(),
-        documentId: z.string(),
+        workspaceId: z.string().min(1),
+        documentId: z.string().min(1),
       })
     )
     .handler(async ({ input }) => {
+      await requireWorkspaceOwner(input.workspaceId);
+
       const doc = await prisma.document.findUnique({
         where: { id: input.documentId },
       });
 
       if (!doc || doc.workspaceId !== input.workspaceId) {
-        throw new Error("Document not found");
+        throw new ORPCError("NOT_FOUND", { message: "Document not found" });
       }
 
       try {
@@ -114,12 +125,14 @@ export const documentRouter = {
   getDocumentChunks: pub
     .input(
       z.object({
-        workspaceId: z.string(),
-        documentId: z.string().optional(),
-        fileName: z.string().optional(),
+        workspaceId: z.string().min(1),
+        documentId: z.string().min(1).optional(),
+        fileName: z.string().min(1).optional(),
       })
     )
     .handler(async ({ input }) => {
+      await requireWorkspaceOwner(input.workspaceId);
+
       let doc = null;
       if (input.documentId) {
         doc = await prisma.document.findUnique({
@@ -133,7 +146,7 @@ export const documentRouter = {
       }
 
       if (!doc || doc.workspaceId !== input.workspaceId) {
-        throw new Error("Document not found");
+        throw new ORPCError("NOT_FOUND", { message: "Document not found" });
       }
 
       const chunks = await prisma.documentChunk.findMany({

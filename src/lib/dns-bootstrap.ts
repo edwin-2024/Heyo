@@ -1,89 +1,136 @@
 import dns from "node:dns";
 
 const GLOBAL_PATCH_KEY = Symbol.for("heyo.dns_patch_applied");
-const globalAny = globalThis as unknown as { [GLOBAL_PATCH_KEY]?: boolean };
+const CACHE_TTL_MS = 60_000;
 
-if (!globalAny[GLOBAL_PATCH_KEY] && typeof window === "undefined") {
-  globalAny[GLOBAL_PATCH_KEY] = true;
+interface CacheEntry {
+  ip: string;
+  expiresAt: number;
+}
+
+type LookupCallback = (
+  err: NodeJS.ErrnoException | null,
+  address: string | dns.LookupAddress[],
+  family?: number
+) => void;
+
+const globalState = globalThis as unknown as { [GLOBAL_PATCH_KEY]?: boolean };
+
+if (!globalState[GLOBAL_PATCH_KEY] && typeof window === "undefined") {
+  globalState[GLOBAL_PATCH_KEY] = true;
 
   try {
     if (typeof dns.setDefaultResultOrder === "function") {
       dns.setDefaultResultOrder("ipv4first");
     }
   } catch {
-    // Ignore if not supported in runtime
+    // Ignore if unsupported in current runtime.
   }
 
-  const origLookup = dns.lookup;
-  const resolver = new dns.Resolver();
-  resolver.setServers(["8.8.8.8", "1.1.1.1"]);
-  const cache = new Map<string, string>();
+  // Gate custom DNS resolver overrides behind an explicit opt-in so serverless
+  // environments (Vercel) and corporate proxies retain platform DNS resolution.
+  if (process.env.HEYO_ENABLE_CUSTOM_DNS === "true") {
+    const origLookup = dns.lookup;
+    const resolver = new dns.Resolver();
+    resolver.setServers(["8.8.8.8", "1.1.1.1"]);
+    const cache = new Map<string, CacheEntry>();
 
-  // Pre-seed known Neon Auth host for 0ms lookup
-  cache.set(
-    "ep-gentle-band-b3u32vfr.neonauth.c-4.ap-southeast-1.aws.neon.tech",
-    "18.139.35.231"
-  );
-
-  function decodeNat64(ipv6: string): string | null {
-    const m = ipv6.match(/^64:ff9b::([0-9a-fA-F]+):([0-9a-fA-F]+)$/i);
-    if (!m) return null;
-    const p1 = parseInt(m[1], 16);
-    const p2 = parseInt(m[2], 16);
-    return `${(p1 >> 8) & 0xff}.${p1 & 0xff}.${(p2 >> 8) & 0xff}.${p2 & 0xff}`;
-  }
-
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  dns.lookup = function (hostname: string, options: any, callback: any) {
-    let cb = callback;
-    let opts = options;
-    if (typeof opts === "function") {
-      cb = opts;
-      opts = {};
+    function decodeNat64(ipv6: string): string | null {
+      const match = ipv6.match(/^64:ff9b::([0-9a-fA-F]+):([0-9a-fA-F]+)$/i);
+      if (!match) return null;
+      const p1 = parseInt(match[1], 16);
+      const p2 = parseInt(match[2], 16);
+      return `${(p1 >> 8) & 0xff}.${p1 & 0xff}.${(p2 >> 8) & 0xff}.${p2 & 0xff}`;
     }
 
-    if (
-      typeof hostname === "string" &&
-      (hostname.includes("neonauth") || hostname.includes("neon.tech"))
-    ) {
-      if (cache.has(hostname)) {
-        const ip = cache.get(hostname)!;
-        if (opts && opts.all) {
-          return cb(null, [{ address: ip, family: 4 }]);
-        }
-        return cb(null, ip, 4);
+    function getCachedIp(hostname: string): string | null {
+      const entry = cache.get(hostname);
+      if (!entry) return null;
+      if (Date.now() >= entry.expiresAt) {
+        cache.delete(hostname);
+        return null;
+      }
+      return entry.ip;
+    }
+
+    function setCachedIp(hostname: string, ip: string): void {
+      cache.set(hostname, { ip, expiresAt: Date.now() + CACHE_TTL_MS });
+    }
+
+    const patchedLookup = (
+      hostname: string,
+      options: number | dns.LookupOptions | LookupCallback,
+      callback?: LookupCallback
+    ): void => {
+      const cb = typeof options === "function" ? options : callback;
+      const opts: dns.LookupOptions =
+        typeof options === "number"
+          ? { family: options }
+          : typeof options === "object" && options !== null
+            ? options
+            : {};
+
+      if (!cb) {
+        return;
       }
 
-      resolver.resolve4(hostname, (err, addresses) => {
-        if (!err && addresses && addresses.length > 0) {
-          const ip = addresses[0];
-          cache.set(hostname, ip);
-          if (opts && opts.all) {
-            return cb(null, [{ address: ip, family: 4 }]);
+      if (
+        typeof hostname === "string" &&
+        (hostname.includes("neonauth") || hostname.includes("neon.tech"))
+      ) {
+        const cachedIp = getCachedIp(hostname);
+        if (cachedIp) {
+          if (opts.all) {
+            cb(null, [{ address: cachedIp, family: 4 }]);
+          } else {
+            cb(null, cachedIp, 4);
           }
-          return cb(null, ip, 4);
+          return;
         }
 
-        // Fallback to original lookup and decode RFC 6052 NAT64 if present
-        origLookup(hostname, opts, (err2, address, family) => {
-          if (!err2 && typeof address === "string") {
-            const decoded = decodeNat64(address);
-            if (decoded) {
-              cache.set(hostname, decoded);
-              if (opts && opts.all) {
-                return cb(null, [{ address: decoded, family: 4 }]);
-              }
-              return cb(null, decoded, 4);
+        resolver.resolve4(hostname, (err, addresses) => {
+          if (!err && addresses && addresses.length > 0) {
+            const ip = addresses[0];
+            setCachedIp(hostname, ip);
+            if (opts.all) {
+              cb(null, [{ address: ip, family: 4 }]);
+            } else {
+              cb(null, ip, 4);
             }
+            return;
           }
-          cb(err2, address, family);
-        });
-      });
-      return;
-    }
 
-    return origLookup(hostname, opts, cb);
-  } as typeof dns.lookup;
+          // Evict stale entry on resolution failure before falling back.
+          cache.delete(hostname);
+          origLookup(hostname, opts, (err2, address, family) => {
+            if (err2) {
+              cache.delete(hostname);
+              cb(err2, address, family);
+              return;
+            }
+            if (typeof address === "string") {
+              const decoded = decodeNat64(address);
+              if (decoded) {
+                setCachedIp(hostname, decoded);
+                if (opts.all) {
+                  cb(null, [{ address: decoded, family: 4 }]);
+                } else {
+                  cb(null, decoded, 4);
+                }
+                return;
+              }
+            }
+            cb(null, address, family);
+          });
+        });
+        return;
+      }
+
+      origLookup(hostname, opts, cb);
+    };
+
+    dns.lookup = patchedLookup as typeof dns.lookup;
+  }
 }
 
 export {};

@@ -1,17 +1,25 @@
 import { PrismaClient } from "@prisma/client";
 
-const createPrismaClient = () => {
-  const connectionString =
-    process.env.DATABASE_URL ||
-    "postgresql://neondb_owner:placeholder@ep-plain-credit-b3j9er2k-pooler.c-4.ap-southeast-1.aws.neon.tech/neondb?sslmode=require";
+const isBuildPhase = process.env.NEXT_PHASE === "phase-production-build";
 
-  return new PrismaClient({
-    datasources: {
-      db: {
-        url: connectionString,
-      },
-    },
-  });
+const createPrismaClient = () => {
+  const connectionString = process.env.DATABASE_URL;
+
+  if (!connectionString && process.env.NODE_ENV === "production" && !isBuildPhase) {
+    console.error("[DB] Missing DATABASE_URL environment variable at runtime.");
+  }
+
+  return new PrismaClient(
+    connectionString
+      ? {
+          datasources: {
+            db: {
+              url: connectionString,
+            },
+          },
+        }
+      : undefined
+  );
 };
 
 const globalForPrisma = globalThis as unknown as {
@@ -22,20 +30,4 @@ export const prisma = globalForPrisma.prisma ?? createPrismaClient();
 
 if (process.env.NODE_ENV !== "production") {
   globalForPrisma.prisma = prisma;
-}
-
-/**
- * Ensures the HNSW cosine index exists on DocumentChunk.
- * Idempotent: safe to run repeatedly across environments.
- */
-export async function ensureHnswIndex(): Promise<void> {
-  try {
-    await prisma.$executeRawUnsafe(`
-      CREATE INDEX IF NOT EXISTS "DocumentChunk_embedding_hnsw_idx"
-      ON "DocumentChunk"
-      USING hnsw (embedding vector_cosine_ops);
-    `);
-  } catch (error) {
-    console.error("[DB] ensureHnswIndex warning:", error);
-  }
 }

@@ -1,3 +1,6 @@
+import crypto from "node:crypto";
+import { Prisma } from "@prisma/client";
+import type { ConversationStatus } from "@prisma/client";
 import { prisma } from "@/server/db";
 import { broadcastToPartyKit } from "@/server/party";
 import { generateEmbeddings } from "@/server/services/embedding";
@@ -23,6 +26,30 @@ export interface GroundedSynthesisResult {
   isHandoffRequired: boolean;
 }
 
+export interface PrefetchedAIContext {
+  conversationStatus?: ConversationStatus;
+  brandTitle?: string;
+  handoffThreshold?: number;
+}
+
+interface SourceItem {
+  documentId?: string;
+  documentName: string;
+  similarity: number;
+  snippet: string;
+}
+
+interface ChunkQueryRow {
+  id: string;
+  content: string;
+  similarity: number | string | null;
+  documentName: string | null;
+  documentId: string | null;
+}
+
+const STREAM_FLUSH_INTERVAL_MS = 75;
+const HANDOFF_PREFIX_BUFFER_LEN = 25;
+
 const GREETING_REGEX =
   /^(hi|hello|hey|yo|hiya|howdy|sup|hola|heya|greetings|good\s+(morning|afternoon|evening|day))(\s+(there|all|team|bot|friend))?[\s!.,?:;👋❤️]*$/i;
 
@@ -31,9 +58,7 @@ const HUMAN_REQUEST_REGEX =
 
 /**
  * Step 3 Pre-Retrieval Intent Classifier Gate:
- * Evaluates incoming visitor messages using Groq LPU (openai/gpt-oss-20b)
- * with up to 3 turns of conversational context.
- * Cordially greets pleasantries, transitions on human requests, and declines off-topic prompts before vector retrieval.
+ * Evaluates incoming visitor messages using Groq LPU with up to 3 turns of context.
  */
 export async function classifyIntent({
   brandTitle,
@@ -46,7 +71,6 @@ export async function classifyIntent({
 }): Promise<IntentClassificationResult> {
   const trimmed = userMessage.trim();
 
-  // Fast-path deterministic evaluation for common greetings and human requests
   if (GREETING_REGEX.test(trimmed)) {
     return {
       intent: "GREETING",
@@ -66,7 +90,11 @@ export async function classifyIntent({
   const apiKey = process.env.GROQ_API_KEY;
   if (!apiKey) {
     console.warn("[AI] Missing GROQ_API_KEY. Defaulting to support-query.");
-    return { intent: "SUPPORT_QUERY", isSupportRelated: true, reason: "GROQ_API_KEY missing fallback" };
+    return {
+      intent: "SUPPORT_QUERY",
+      isSupportRelated: true,
+      reason: "GROQ_API_KEY missing fallback",
+    };
   }
 
   const systemPrompt = `You are an intent classification engine for ${brandTitle}'s customer support assistant.
@@ -83,7 +111,6 @@ Respond ONLY with a valid JSON object matching this schema:
   "reason": "Brief explanation of classification"
 }`;
 
-  // Take up to 3 turns (up to 6 messages) of prior conversation context
   const filteredHistory = recentMessages
     .filter((m) => m.sender === "visitor" || m.sender === "bot" || m.sender === "operator")
     .slice(-6);
@@ -99,7 +126,6 @@ Respond ONLY with a valid JSON object matching this schema:
     });
   }
 
-  // Ensure latest message is present at the end
   const lastMsg = contextMessages[contextMessages.length - 1];
   if (!lastMsg || lastMsg.role !== "user" || lastMsg.content !== userMessage) {
     contextMessages.push({ role: "user", content: userMessage });
@@ -118,6 +144,7 @@ Respond ONLY with a valid JSON object matching this schema:
         response_format: { type: "json_object" },
         messages: contextMessages,
       }),
+      signal: AbortSignal.timeout(5_000),
     });
 
     if (!response.ok) {
@@ -130,14 +157,16 @@ Respond ONLY with a valid JSON object matching this schema:
       choices?: Array<{ message?: { content?: string } }>;
     };
     const content = data.choices?.[0]?.message?.content || "{}";
-    const parsed = JSON.parse(content) as { intent?: string; isSupportRelated?: boolean; reason?: string };
+    const parsed = JSON.parse(content) as {
+      intent?: string;
+      reason?: string;
+    };
 
     const rawIntent = (parsed.intent || "").toUpperCase();
     let intent: IntentType = "SUPPORT_QUERY";
     if (rawIntent === "GREETING") intent = "GREETING";
     else if (rawIntent === "HUMAN_REQUEST") intent = "HUMAN_REQUEST";
     else if (rawIntent === "OFF_TOPIC") intent = "OFF_TOPIC";
-    else intent = "SUPPORT_QUERY";
 
     return {
       intent,
@@ -152,7 +181,7 @@ Respond ONLY with a valid JSON object matching this schema:
 
 /**
  * Searches pgvector DocumentChunks using 384-dimensional cosine distance (<=>).
- * Returns the top similar chunks for the workspace.
+ * Restricted strictly to non-null embeddings from READY documents in the workspace.
  */
 export async function searchSimilarChunks({
   workspaceId,
@@ -165,30 +194,28 @@ export async function searchSimilarChunks({
 }): Promise<ChunkSearchResult[]> {
   try {
     const [vector] = await generateEmbeddings([queryText]);
-    if (!vector || vector.length === 0) {
+    if (!vector || vector.length !== 384) {
       return [];
     }
 
     const vectorStr = `[${vector.join(",")}]`;
 
-    const rows = await prisma.$queryRawUnsafe<
-      Array<{
-        id: string;
-        content: string;
-        similarity: number | string | null;
-        documentName: string | null;
-        documentId: string | null;
-      }>
-    >(
-      `SELECT c.id, c.content, c."documentId", d."fileName" AS "documentName", 1 - (c.embedding <=> $1::vector) AS similarity
-       FROM "DocumentChunk" c
-       LEFT JOIN "Document" d ON c."documentId" = d.id
-       WHERE c."workspaceId" = $2
-       ORDER BY c.embedding <=> $1::vector
-       LIMIT $3`,
-      vectorStr,
-      workspaceId,
-      limit
+    const rows = await prisma.$queryRaw<ChunkQueryRow[]>(
+      Prisma.sql`
+        SELECT
+          c.id,
+          c.content,
+          c."documentId",
+          d."fileName" AS "documentName",
+          1 - (c.embedding <=> ${vectorStr}::vector) AS similarity
+        FROM "DocumentChunk" c
+        INNER JOIN "Document" d ON c."documentId" = d.id
+        WHERE c."workspaceId" = ${workspaceId}
+          AND c.embedding IS NOT NULL
+          AND d.status = 'READY'
+        ORDER BY c.embedding <=> ${vectorStr}::vector
+        LIMIT ${limit}
+      `
     );
 
     return rows.map((row) => ({
@@ -205,9 +232,9 @@ export async function searchSimilarChunks({
 }
 
 /**
- * Streams grounded synthesis using Groq LPU (openai/gpt-oss-120b).
- * Answers strictly based on the provided context passages.
- * Outputs [HANDOFF_REQUIRED] if facts are missing or ambiguous.
+ * Streams grounded synthesis using Groq LPU.
+ * Answers strictly from provided context passages and buffers leading bracketed
+ * prefixes so `[HANDOFF_REQUIRED]` never leaks to the visitor.
  */
 export async function streamGroundedSynthesis({
   brandTitle,
@@ -257,6 +284,7 @@ ${passagesText}`;
         { role: "user", content: queryText },
       ],
     }),
+    signal: AbortSignal.timeout(30_000),
   });
 
   if (!response.ok) {
@@ -290,111 +318,233 @@ ${passagesText}`;
       if (dataStr === "[DONE]") break;
 
       try {
-        const parsed = JSON.parse(dataStr);
+        const parsed = JSON.parse(dataStr) as {
+          choices?: Array<{ delta?: { content?: string } }>;
+        };
         const deltaContent = parsed.choices?.[0]?.delta?.content;
-        if (deltaContent) {
-          fullText += deltaContent;
+        if (!deltaContent) continue;
 
-          // Buffer the first ~25 characters to suppress streaming [HANDOFF_REQUIRED] token directly to the visitor
-          if (!hasCheckedHandoffPrefix) {
-            initialBuffer += deltaContent;
-            if (initialBuffer.length >= 25 || !initialBuffer.startsWith("[")) {
-              hasCheckedHandoffPrefix = true;
-              if (!initialBuffer.includes("[HANDOFF_REQUIRED]")) {
-                onToken?.(initialBuffer);
-              }
+        fullText += deltaContent;
+
+        // Buffer leading whitespace and `[`-prefixed text up to 25 non-leading chars.
+        if (!hasCheckedHandoffPrefix) {
+          initialBuffer += deltaContent;
+          const trimmedStart = initialBuffer.trimStart();
+          if (trimmedStart.length > 0 && !trimmedStart.startsWith("[")) {
+            hasCheckedHandoffPrefix = true;
+            if (!initialBuffer.includes("[HANDOFF_REQUIRED]")) {
+              onToken?.(initialBuffer);
             }
-          } else {
-            if (!fullText.includes("[HANDOFF_REQUIRED]")) {
-              onToken?.(deltaContent);
+          } else if (trimmedStart.length >= HANDOFF_PREFIX_BUFFER_LEN) {
+            hasCheckedHandoffPrefix = true;
+            if (!initialBuffer.includes("[HANDOFF_REQUIRED]")) {
+              onToken?.(initialBuffer);
             }
           }
+        } else if (!fullText.includes("[HANDOFF_REQUIRED]")) {
+          onToken?.(deltaContent);
         }
       } catch {
-        // ignore SSE chunk parsing errors
+        // Ignore malformed SSE chunks.
       }
     }
   }
 
-  // Flush remaining initial buffer if stream finished very quickly and is not handoff
-  if (!hasCheckedHandoffPrefix && initialBuffer && !initialBuffer.includes("[HANDOFF_REQUIRED]")) {
+  if (
+    !hasCheckedHandoffPrefix &&
+    initialBuffer &&
+    !initialBuffer.includes("[HANDOFF_REQUIRED]")
+  ) {
     onToken?.(initialBuffer);
   }
 
-  const isHandoffRequired = fullText.includes("[HANDOFF_REQUIRED]");
-
   return {
     fullText,
-    isHandoffRequired,
+    isHandoffRequired: fullText.includes("[HANDOFF_REQUIRED]"),
   };
 }
 
+function buildMessageBroadcastPayload(
+  conversationId: string,
+  botMessage: {
+    id: string;
+    sender: string;
+    text: string;
+    createdAt: Date;
+    metadata: Prisma.JsonValue;
+  }
+) {
+  return {
+    id: botMessage.id,
+    conversationId,
+    sender: botMessage.sender,
+    text: botMessage.text,
+    createdAt: botMessage.createdAt.toISOString(),
+    metadata: botMessage.metadata,
+  };
+}
+
+async function persistHandoffAndBroadcast({
+  chatRoomId,
+  inboxRoomId,
+  conversationId,
+  text,
+  metadata,
+  streamMessageId,
+}: {
+  chatRoomId: string;
+  inboxRoomId: string;
+  conversationId: string;
+  text: string;
+  metadata: Prisma.InputJsonValue;
+  streamMessageId?: string;
+}): Promise<void> {
+  // Persist message and status transition before emitting any broadcast (Invariant #2).
+  const [, botMessage] = await prisma.$transaction([
+    prisma.conversation.update({
+      where: { id: conversationId },
+      data: { status: "WAITING_HUMAN", updatedAt: new Date() },
+    }),
+    prisma.message.create({
+      data: {
+        conversationId,
+        sender: "bot",
+        text,
+        metadata,
+      },
+    }),
+  ]);
+
+  const broadcastPayload = buildMessageBroadcastPayload(conversationId, botMessage);
+
+  const broadcasts: Promise<void>[] = [
+    broadcastToPartyKit(chatRoomId, {
+      type: "status:changed",
+      payload: { status: "WAITING_HUMAN" },
+    }),
+    broadcastToPartyKit(inboxRoomId, {
+      type: "conversation:status_changed",
+      payload: { conversationId, status: "WAITING_HUMAN" },
+    }),
+    broadcastToPartyKit(chatRoomId, {
+      type: "message",
+      payload: broadcastPayload,
+    }),
+    broadcastToPartyKit(inboxRoomId, {
+      type: "conversation:updated",
+      payload: {
+        conversationId,
+        status: "WAITING_HUMAN",
+        lastMessage: broadcastPayload,
+      },
+    }),
+  ];
+
+  if (streamMessageId) {
+    broadcasts.unshift(
+      broadcastToPartyKit(chatRoomId, {
+        type: "stream:end",
+        payload: {
+          conversationId,
+          messageId: streamMessageId,
+          fullText: text,
+          persistedMessageId: botMessage.id,
+        },
+      })
+    );
+  }
+
+  await Promise.all(broadcasts);
+}
+
 /**
- * End-to-end processing pipeline for visitor messages:
- * 1. Checks conversation status (proceeds only if AI_ANSWERING).
- * 2. Fetches WidgetSettings for workspace.
- * 3. Emits typing indicator to PartyKit room.
- * 4. Step 3 Classifier: Checks intent via Groq 20b.
- *    - Off-topic -> polite declination, persist message, broadcast, return.
- * 5. Vector Retrieval: Searches DocumentChunks in pgvector.
- *    - Top similarity < handoffThreshold -> Guardrail A: transition WAITING_HUMAN, handoff message, return.
- * 6. Synthesis: Streams grounded response via Groq 120b.
- *    - Output includes [HANDOFF_REQUIRED] -> Guardrail B: transition WAITING_HUMAN, handoff message, return.
- *    - Grounded answer -> Persist message, emit stream:end, broadcast.
+ * End-to-end processing pipeline for visitor messages.
  */
 export async function processVisitorMessageAI({
   workspaceId,
   conversationId,
   messageText,
+  prefetched,
 }: {
   workspaceId: string;
   conversationId: string;
   messageText: string;
+  prefetched?: PrefetchedAIContext;
 }): Promise<void> {
-  // 1. Verify conversation status: only proceed if status is AI_ANSWERING
-  const conversation = await prisma.conversation.findUnique({
-    where: { id: conversationId },
-  });
+  const hasFullPrefetch =
+    prefetched?.conversationStatus !== undefined &&
+    prefetched?.brandTitle !== undefined &&
+    prefetched?.handoffThreshold !== undefined;
 
-  if (!conversation || conversation.status !== "AI_ANSWERING") {
-    return;
+  let conversationStatus: ConversationStatus;
+  let brandTitle: string;
+  let handoffThreshold: number;
+  let recentMessages: Array<{ sender: string; text: string }>;
+
+  if (hasFullPrefetch) {
+    if (prefetched.conversationStatus !== "AI_ANSWERING") {
+      return;
+    }
+    conversationStatus = prefetched.conversationStatus;
+    brandTitle = prefetched.brandTitle!;
+    handoffThreshold = prefetched.handoffThreshold!;
+
+    const history = await prisma.message.findMany({
+      where: { conversationId },
+      orderBy: { createdAt: "desc" },
+      take: 6,
+      select: { sender: true, text: true },
+    });
+    recentMessages = history.reverse();
+  } else {
+    // Single query fetches conversation status, widget settings, and last 6 messages.
+    const conversation = await prisma.conversation.findUnique({
+      where: { id: conversationId },
+      include: {
+        workspace: {
+          select: {
+            widgetSettings: {
+              select: {
+                brandTitle: true,
+                handoffThreshold: true,
+              },
+            },
+          },
+        },
+        messages: {
+          orderBy: { createdAt: "desc" },
+          take: 6,
+          select: { sender: true, text: true },
+        },
+      },
+    });
+
+    if (!conversation || conversation.status !== "AI_ANSWERING") {
+      return;
+    }
+
+    conversationStatus = conversation.status;
+    brandTitle = conversation.workspace.widgetSettings?.brandTitle || "Heyo Support";
+    handoffThreshold = conversation.workspace.widgetSettings?.handoffThreshold ?? 0.55;
+    recentMessages = [...conversation.messages].reverse();
   }
 
-  // 2. Fetch WidgetSettings for workspace
-  const settings = await prisma.widgetSettings.findUnique({
-    where: { workspaceId },
-  });
-
-  const brandTitle = settings?.brandTitle || "Heyo Support";
-  const handoffThreshold = settings?.handoffThreshold ?? 0.55;
   const chatRoomId = `room_${workspaceId}_${conversationId}`;
   const inboxRoomId = `inbox_${workspaceId}`;
 
-  // 3. Broadcast typing indicator to PartyKit room
-  await broadcastToPartyKit(chatRoomId, {
-    type: "typing",
-    payload: { sender: "bot" },
-  });
+  // Broadcast typing indicator concurrently with intent classification.
+  const [, classification] = await Promise.all([
+    broadcastToPartyKit(chatRoomId, {
+      type: "typing",
+      payload: { sender: "bot" },
+    }),
+    classifyIntent({
+      brandTitle,
+      userMessage: messageText,
+      recentMessages,
+    }),
+  ]);
 
-  // 4. Fetch last 6 messages for context
-  const history = await prisma.message.findMany({
-    where: { conversationId },
-    orderBy: { createdAt: "desc" },
-    take: 6,
-  });
-  const recentMessages = history.reverse().map((m) => ({
-    sender: m.sender,
-    text: m.text,
-  }));
-
-  // 5. Intent Classifier Gate (Step 3)
-  const classification = await classifyIntent({
-    brandTitle,
-    userMessage: messageText,
-    recentMessages,
-  });
-
-  // 5a. Conversational Greeting: Greet user warmly without running vector retrieval or handing off
   if (classification.intent === "GREETING") {
     const greetingReply = `Hey there! 👋 I'm the AI support assistant for ${brandTitle}. How can I help you today? Feel free to ask any questions about our products, features, pricing, or documentation!`;
 
@@ -411,92 +561,41 @@ export async function processVisitorMessageAI({
       },
     });
 
-    const broadcastPayload = {
-      id: botMessage.id,
-      conversationId,
-      sender: botMessage.sender,
-      text: botMessage.text,
-      createdAt: botMessage.createdAt.toISOString(),
-      metadata: botMessage.metadata,
-    };
+    const broadcastPayload = buildMessageBroadcastPayload(conversationId, botMessage);
 
-    await broadcastToPartyKit(chatRoomId, {
-      type: "message",
-      payload: broadcastPayload,
-    });
-
-    await broadcastToPartyKit(inboxRoomId, {
-      type: "conversation:updated",
-      payload: {
-        conversationId,
-        status: conversation.status,
-        lastMessage: broadcastPayload,
-      },
-    });
-
-    return;
-  }
-
-  // 5b. Visitor requested a human: Transition immediately to WAITING_HUMAN
-  if (classification.intent === "HUMAN_REQUEST") {
-    await prisma.conversation.update({
-      where: { id: conversationId },
-      data: { status: "WAITING_HUMAN", updatedAt: new Date() },
-    });
-
-    const handoffNotice =
-      "Connecting you with a human team member. An operator has been notified and will reply here shortly.";
-
-    const botMessage = await prisma.message.create({
-      data: {
-        conversationId,
-        sender: "bot",
-        text: handoffNotice,
-        metadata: {
-          model: "human-request-handler",
-          handoff: true,
-          reason: classification.reason,
+    await Promise.all([
+      broadcastToPartyKit(chatRoomId, {
+        type: "message",
+        payload: broadcastPayload,
+      }),
+      broadcastToPartyKit(inboxRoomId, {
+        type: "conversation:updated",
+        payload: {
+          conversationId,
+          status: conversationStatus,
+          lastMessage: broadcastPayload,
         },
-      },
-    });
-
-    const broadcastPayload = {
-      id: botMessage.id,
-      conversationId,
-      sender: botMessage.sender,
-      text: botMessage.text,
-      createdAt: botMessage.createdAt.toISOString(),
-      metadata: botMessage.metadata,
-    };
-
-    await broadcastToPartyKit(chatRoomId, {
-      type: "status:changed",
-      payload: { status: "WAITING_HUMAN" },
-    });
-
-    await broadcastToPartyKit(inboxRoomId, {
-      type: "conversation:status_changed",
-      payload: { conversationId, status: "WAITING_HUMAN" },
-    });
-
-    await broadcastToPartyKit(chatRoomId, {
-      type: "message",
-      payload: broadcastPayload,
-    });
-
-    await broadcastToPartyKit(inboxRoomId, {
-      type: "conversation:updated",
-      payload: {
-        conversationId,
-        status: "WAITING_HUMAN",
-        lastMessage: broadcastPayload,
-      },
-    });
+      }),
+    ]);
 
     return;
   }
 
-  // 5c. Off-Topic Query: Decline politely without touching vector storage
+  if (classification.intent === "HUMAN_REQUEST") {
+    await persistHandoffAndBroadcast({
+      chatRoomId,
+      inboxRoomId,
+      conversationId,
+      text: "Connecting you with a human team member. An operator has been notified and will reply here shortly.",
+      metadata: {
+        model: "human-request-handler",
+        handoff: true,
+        reason: classification.reason,
+      },
+    });
+    return;
+  }
+
   if (classification.intent === "OFF_TOPIC" || !classification.isSupportRelated) {
     const offTopicReply = `I am an automated assistant dedicated strictly to answering questions about ${brandTitle}. I cannot help with general requests or creative tasks, but I'm happy to help with our product!`;
 
@@ -513,33 +612,27 @@ export async function processVisitorMessageAI({
       },
     });
 
-    const broadcastPayload = {
-      id: botMessage.id,
-      conversationId,
-      sender: botMessage.sender,
-      text: botMessage.text,
-      createdAt: botMessage.createdAt.toISOString(),
-      metadata: botMessage.metadata,
-    };
+    const broadcastPayload = buildMessageBroadcastPayload(conversationId, botMessage);
 
-    await broadcastToPartyKit(chatRoomId, {
-      type: "message",
-      payload: broadcastPayload,
-    });
-
-    await broadcastToPartyKit(inboxRoomId, {
-      type: "conversation:updated",
-      payload: {
-        conversationId,
-        status: conversation.status,
-        lastMessage: broadcastPayload,
-      },
-    });
+    await Promise.all([
+      broadcastToPartyKit(chatRoomId, {
+        type: "message",
+        payload: broadcastPayload,
+      }),
+      broadcastToPartyKit(inboxRoomId, {
+        type: "conversation:updated",
+        payload: {
+          conversationId,
+          status: conversationStatus,
+          lastMessage: broadcastPayload,
+        },
+      }),
+    ]);
 
     return;
   }
 
-  // 6. Vector Similarity Search
+  // Vector similarity search against READY document chunks.
   const chunks = await searchSimilarChunks({
     workspaceId,
     queryText: messageText,
@@ -548,69 +641,62 @@ export async function processVisitorMessageAI({
 
   const topSimilarity = chunks[0]?.similarity ?? 0;
 
-  // Guardrail A: Top chunk similarity < handoffThreshold
+  // Guardrail A: Top chunk similarity < handoffThreshold.
   if (chunks.length === 0 || topSimilarity < handoffThreshold) {
-    await prisma.conversation.update({
-      where: { id: conversationId },
-      data: { status: "WAITING_HUMAN", updatedAt: new Date() },
-    });
-
-    const handoffNotice =
-      "I'm not completely sure about that based on our documentation. Let me connect you with a human team member.";
-
-    const botMessage = await prisma.message.create({
-      data: {
-        conversationId,
-        sender: "bot",
-        text: handoffNotice,
-        metadata: {
-          model: "guardrail-a-threshold",
-          topSimilarity,
-          handoff: true,
-          reason: "Top chunk similarity below threshold",
-        },
-      },
-    });
-
-    const broadcastPayload = {
-      id: botMessage.id,
+    await persistHandoffAndBroadcast({
+      chatRoomId,
+      inboxRoomId,
       conversationId,
-      sender: botMessage.sender,
-      text: botMessage.text,
-      createdAt: botMessage.createdAt.toISOString(),
-      metadata: botMessage.metadata,
-    };
-
-    // Transition real-time status in chat room and operator inbox
-    await broadcastToPartyKit(chatRoomId, {
-      type: "status:changed",
-      payload: { status: "WAITING_HUMAN" },
-    });
-
-    await broadcastToPartyKit(inboxRoomId, {
-      type: "conversation:status_changed",
-      payload: { conversationId, status: "WAITING_HUMAN" },
-    });
-
-    await broadcastToPartyKit(chatRoomId, {
-      type: "message",
-      payload: broadcastPayload,
-    });
-
-    await broadcastToPartyKit(inboxRoomId, {
-      type: "conversation:updated",
-      payload: {
-        conversationId,
-        status: "WAITING_HUMAN",
-        lastMessage: broadcastPayload,
+      text: "I'm not completely sure about that based on our documentation. Let me connect you with a human team member.",
+      metadata: {
+        model: "guardrail-a-threshold",
+        topSimilarity,
+        handoff: true,
+        reason: "Top chunk similarity below threshold",
       },
     });
-
     return;
   }
 
-  // 7. Grounded Synthesis with Real-Time Streaming
-  const messageId = `ai_msg_${Date.now()}`;
+  // Grounded synthesis with batched, ordered real-time streaming.
+  const messageId = `ai_msg_${crypto.randomUUID()}`;
+  let pendingChunk = "";
+  let chunkSeq = 0;
+  let flushTimer: ReturnType<typeof setTimeout> | null = null;
+  let sendChain: Promise<void> = Promise.resolve();
+
+  const clearPendingChunks = () => {
+    if (flushTimer) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+    pendingChunk = "";
+  };
+
+  const enqueueChunk = (chunkText: string) => {
+    if (!chunkText) return;
+    const seq = chunkSeq++;
+    sendChain = sendChain
+      .then(() =>
+        broadcastToPartyKit(chatRoomId, {
+          type: "stream:chunk",
+          payload: { conversationId, messageId, chunk: chunkText, seq },
+        })
+      )
+      .catch((err) => console.error("[PartyKit] Failed to stream chunk:", err));
+  };
+
+  const flushPendingChunks = () => {
+    if (flushTimer) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+    if (pendingChunk) {
+      const toSend = pendingChunk;
+      pendingChunk = "";
+      enqueueChunk(toSend);
+    }
+  };
 
   await broadcastToPartyKit(chatRoomId, {
     type: "stream:start",
@@ -622,85 +708,60 @@ export async function processVisitorMessageAI({
       brandTitle,
       queryText: messageText,
       contextChunks: chunks,
-      onToken: (chunk) => {
-        broadcastToPartyKit(chatRoomId, {
-          type: "stream:chunk",
-          payload: { conversationId, messageId, chunk },
-        }).catch((err) => console.error("[PartyKit] Failed to stream chunk:", err));
+      onToken: (delta) => {
+        pendingChunk += delta;
+        if (!flushTimer) {
+          flushTimer = setTimeout(flushPendingChunks, STREAM_FLUSH_INTERVAL_MS);
+        }
       },
     });
 
-    // Guardrail B: Synthesis model outputs [HANDOFF_REQUIRED]
+    // Guardrail B: Synthesis model outputs [HANDOFF_REQUIRED].
     if (synthesis.isHandoffRequired) {
-      await prisma.conversation.update({
-        where: { id: conversationId },
-        data: { status: "WAITING_HUMAN", updatedAt: new Date() },
-      });
+      clearPendingChunks();
+      await sendChain;
 
-      const handoffNotice =
-        "I want to make sure you get the exact right answer. I'm handing this over to a live operator who will assist you shortly.";
-
-      const botMessage = await prisma.message.create({
-        data: {
-          conversationId,
-          sender: "bot",
-          text: handoffNotice,
-          metadata: {
-            model: "guardrail-b-model-handoff",
-            topSimilarity,
-            handoff: true,
-            reason: "Model output [HANDOFF_REQUIRED]",
-          },
-        },
-      });
-
-      const broadcastPayload = {
-        id: botMessage.id,
+      await persistHandoffAndBroadcast({
+        chatRoomId,
+        inboxRoomId,
         conversationId,
-        sender: botMessage.sender,
-        text: botMessage.text,
-        createdAt: botMessage.createdAt.toISOString(),
-        metadata: botMessage.metadata,
-      };
-
-      await broadcastToPartyKit(chatRoomId, {
-        type: "stream:end",
-        payload: { conversationId, messageId, fullText: handoffNotice },
-      });
-
-      await broadcastToPartyKit(chatRoomId, {
-        type: "status:changed",
-        payload: { status: "WAITING_HUMAN" },
-      });
-
-      await broadcastToPartyKit(inboxRoomId, {
-        type: "conversation:status_changed",
-        payload: { conversationId, status: "WAITING_HUMAN" },
-      });
-
-      await broadcastToPartyKit(chatRoomId, {
-        type: "message",
-        payload: broadcastPayload,
-      });
-
-      await broadcastToPartyKit(inboxRoomId, {
-        type: "conversation:updated",
-        payload: {
-          conversationId,
-          status: "WAITING_HUMAN",
-          lastMessage: broadcastPayload,
+        streamMessageId: messageId,
+        text: "I want to make sure you get the exact right answer. I'm handing this over to a live operator who will assist you shortly.",
+        metadata: {
+          model: "guardrail-b-model-handoff",
+          topSimilarity,
+          handoff: true,
+          reason: "Model output [HANDOFF_REQUIRED]",
         },
       });
-
       return;
     }
 
-    // Grounded synthesis completed successfully
-    await broadcastToPartyKit(chatRoomId, {
-      type: "stream:end",
-      payload: { conversationId, messageId, fullText: synthesis.fullText },
-    });
+    // Flush all remaining buffered deltas and await ordered delivery before stream:end.
+    flushPendingChunks();
+    await sendChain;
 
+    const sources = Array.from(
+      chunks
+        .filter((c) => c.similarity >= handoffThreshold)
+        .reduce((map, c) => {
+          const key = c.documentName || c.documentId || "Knowledge Doc";
+          const sim = Math.round(c.similarity * 100);
+          const existing = map.get(key);
+          if (!existing || sim > existing.similarity) {
+            map.set(key, {
+              documentId: c.documentId,
+              documentName: c.documentName || "Knowledge Doc",
+              similarity: sim,
+              snippet: c.content.slice(0, 160).trim(),
+            });
+          }
+          return map;
+        }, new Map<string, SourceItem>())
+        .values()
+    );
+
+    // Persist botMessage BEFORE emitting stream:end (Invariant #2).
     const botMessage = await prisma.message.create({
       data: {
         conversationId,
@@ -715,110 +776,55 @@ export async function processVisitorMessageAI({
             similarity: c.similarity,
             status: c.similarity >= handoffThreshold ? "USED" : "BELOW_THRESHOLD",
           })),
-          sources: Array.from(
-            chunks
-              .filter((c) => c.similarity >= 0.5)
-              .reduce((map, c) => {
-                const key = c.documentName || c.documentId || "Knowledge Doc";
-                const sim = Math.round(c.similarity * 100);
-                const existing = map.get(key);
-                if (!existing || sim > existing.similarity) {
-                  map.set(key, {
-                    documentId: c.documentId,
-                    documentName: c.documentName || "Knowledge Doc",
-                    similarity: sim,
-                    snippet: c.content.slice(0, 160).trim(),
-                  });
-                }
-                return map;
-              }, new Map<string, any>())
-              .values()
-          ),
+          sources: sources.map((s) => ({
+            documentId: s.documentId ?? null,
+            documentName: s.documentName,
+            similarity: s.similarity,
+            snippet: s.snippet,
+          })),
         },
       },
     });
 
-    const broadcastPayload = {
-      id: botMessage.id,
-      conversationId,
-      sender: botMessage.sender,
-      text: botMessage.text,
-      createdAt: botMessage.createdAt.toISOString(),
-      metadata: botMessage.metadata,
-    };
+    const broadcastPayload = buildMessageBroadcastPayload(conversationId, botMessage);
 
-    await broadcastToPartyKit(chatRoomId, {
-      type: "message",
-      payload: broadcastPayload,
-    });
-
-    await broadcastToPartyKit(inboxRoomId, {
-      type: "conversation:updated",
-      payload: {
-        conversationId,
-        status: conversation.status,
-        lastMessage: broadcastPayload,
-      },
-    });
+    await Promise.all([
+      broadcastToPartyKit(chatRoomId, {
+        type: "stream:end",
+        payload: {
+          conversationId,
+          messageId,
+          fullText: synthesis.fullText,
+          persistedMessageId: botMessage.id,
+        },
+      }),
+      broadcastToPartyKit(chatRoomId, {
+        type: "message",
+        payload: broadcastPayload,
+      }),
+      broadcastToPartyKit(inboxRoomId, {
+        type: "conversation:updated",
+        payload: {
+          conversationId,
+          status: conversationStatus,
+          lastMessage: broadcastPayload,
+        },
+      }),
+    ]);
   } catch (error) {
     console.error("[AI] Error during grounded synthesis streaming:", error);
+    clearPendingChunks();
+    await sendChain;
 
-    // On critical error, safely hand off to human
-    await prisma.conversation.update({
-      where: { id: conversationId },
-      data: { status: "WAITING_HUMAN", updatedAt: new Date() },
-    });
-
-    const errorMessage =
-      "I encountered an issue processing your request. Connecting you with a human team member.";
-
-    const botMessage = await prisma.message.create({
-      data: {
-        conversationId,
-        sender: "bot",
-        text: errorMessage,
-        metadata: {
-          error: String(error),
-          handoff: true,
-        },
-      },
-    });
-
-    const broadcastPayload = {
-      id: botMessage.id,
+    await persistHandoffAndBroadcast({
+      chatRoomId,
+      inboxRoomId,
       conversationId,
-      sender: botMessage.sender,
-      text: botMessage.text,
-      createdAt: botMessage.createdAt.toISOString(),
-      metadata: botMessage.metadata,
-    };
-
-    await broadcastToPartyKit(chatRoomId, {
-      type: "stream:end",
-      payload: { conversationId, messageId, fullText: errorMessage },
-    });
-
-    await broadcastToPartyKit(chatRoomId, {
-      type: "status:changed",
-      payload: { status: "WAITING_HUMAN" },
-    });
-
-    await broadcastToPartyKit(inboxRoomId, {
-      type: "conversation:status_changed",
-      payload: { conversationId, status: "WAITING_HUMAN" },
-    });
-
-    await broadcastToPartyKit(chatRoomId, {
-      type: "message",
-      payload: broadcastPayload,
-    });
-
-    await broadcastToPartyKit(inboxRoomId, {
-      type: "conversation:updated",
-      payload: {
-        conversationId,
-        status: "WAITING_HUMAN",
-        lastMessage: broadcastPayload,
+      streamMessageId: messageId,
+      text: "I encountered an issue processing your request. Connecting you with a human team member.",
+      metadata: {
+        error: error instanceof Error ? error.message : String(error),
+        handoff: true,
       },
     });
   }

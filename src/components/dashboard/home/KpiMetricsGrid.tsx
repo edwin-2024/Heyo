@@ -60,10 +60,7 @@ export function KpiMetricsGrid({ workspaceId }: KpiMetricsGridProps) {
       .then((counts) => {
         if (!mounted || !counts) return;
 
-        const deflectedCount = Math.max(
-          0,
-          counts.total - counts.waiting - counts.operator
-        );
+        const deflectedCount = counts.deflected;
         const deflectionRate =
           counts.total > 0 ? counts.deflectionRate : null;
 

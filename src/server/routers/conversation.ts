@@ -406,7 +406,16 @@ export const conversationRouter = {
             status: "RESOLVED",
             messages: {
               some: {
-                sender: { in: ["operator", "system"] },
+                OR: [
+                  { sender: { in: ["operator", "system"] } },
+                  {
+                    sender: "bot",
+                    metadata: {
+                      path: ["handoff"],
+                      equals: true,
+                    },
+                  },
+                ],
               },
             },
           },
@@ -439,6 +448,7 @@ export const conversationRouter = {
         waiting,
         operator,
         resolved,
+        deflected,
         deflectionRate,
       };
     }),

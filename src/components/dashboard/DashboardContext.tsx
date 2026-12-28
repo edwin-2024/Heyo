@@ -161,16 +161,29 @@ export function InboxSocketBridge({
   const [tokenState, setTokenState] = useState<RealtimeTokenTicket | null>(null);
   const expiresAtRef = useRef<number>(0);
   const retryAttemptRef = useRef<number>(0);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const proactiveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inFlightRef = useRef<boolean>(false);
   const generationRef = useRef<number>(0);
 
-  const clearScheduledTimer = useCallback(() => {
-    if (timerRef.current !== null) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
+  const clearProactiveTimer = useCallback(() => {
+    if (proactiveTimerRef.current !== null) {
+      clearTimeout(proactiveTimerRef.current);
+      proactiveTimerRef.current = null;
     }
   }, []);
+
+  const clearRetryTimer = useCallback(() => {
+    if (retryTimerRef.current !== null) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+  }, []);
+
+  const clearAllTimers = useCallback(() => {
+    clearProactiveTimer();
+    clearRetryTimer();
+  }, [clearProactiveTimer, clearRetryTimer]);
 
   const fetchToken = useCallback(
     async (targetWorkspaceId: string, expectedGen: number) => {
@@ -183,7 +196,7 @@ export function InboxSocketBridge({
       }
 
       inFlightRef.current = true;
-      clearScheduledTimer();
+      clearAllTimers();
 
       try {
         const ticket: RealtimeTokenTicket =
@@ -213,9 +226,9 @@ export function InboxSocketBridge({
           MIN_TOKEN_REFRESH_DELAY_MS,
           ticket.expiresAt - Date.now() - TOKEN_REFRESH_LEAD_MS
         );
-        clearScheduledTimer();
-        timerRef.current = setTimeout(() => {
-          timerRef.current = null;
+        clearProactiveTimer();
+        proactiveTimerRef.current = setTimeout(() => {
+          proactiveTimerRef.current = null;
           void fetchToken(targetWorkspaceId, expectedGen);
         }, refreshDelayMs);
       } catch {
@@ -233,9 +246,9 @@ export function InboxSocketBridge({
           TOKEN_RETRY_DELAYS_MS.length - 1
         );
 
-        clearScheduledTimer();
-        timerRef.current = setTimeout(() => {
-          timerRef.current = null;
+        clearAllTimers();
+        retryTimerRef.current = setTimeout(() => {
+          retryTimerRef.current = null;
           void fetchToken(targetWorkspaceId, expectedGen);
         }, backoffMs);
       } finally {
@@ -244,7 +257,7 @@ export function InboxSocketBridge({
         }
       }
     },
-    [clearScheduledTimer]
+    [clearAllTimers, clearProactiveTimer]
   );
 
   useEffect(() => {
@@ -252,7 +265,7 @@ export function InboxSocketBridge({
     inFlightRef.current = false;
     retryAttemptRef.current = 0;
     expiresAtRef.current = 0;
-    clearScheduledTimer();
+    clearAllTimers();
     setTokenState(null);
 
     if (workspaceId) {
@@ -262,13 +275,14 @@ export function InboxSocketBridge({
     return () => {
       generationRef.current += 1;
       inFlightRef.current = false;
-      clearScheduledTimer();
+      clearAllTimers();
     };
-  }, [workspaceId, fetchToken, clearScheduledTimer]);
+  }, [workspaceId, fetchToken, clearAllTimers]);
 
   const handleSocketOpened = useCallback(() => {
     retryAttemptRef.current = 0;
-  }, []);
+    clearRetryTimer();
+  }, [clearRetryTimer]);
 
   const handleNeedTokenRefresh = useCallback(
     (immediate: boolean) => {
@@ -278,7 +292,8 @@ export function InboxSocketBridge({
         void fetchToken(workspaceId, gen);
         return;
       }
-      if (timerRef.current) return;
+      if (retryTimerRef.current !== null) return;
+      clearProactiveTimer();
       const attempt = retryAttemptRef.current;
       const backoffMs =
         TOKEN_RETRY_DELAYS_MS[
@@ -288,12 +303,12 @@ export function InboxSocketBridge({
         attempt + 1,
         TOKEN_RETRY_DELAYS_MS.length - 1
       );
-      timerRef.current = setTimeout(() => {
-        timerRef.current = null;
+      retryTimerRef.current = setTimeout(() => {
+        retryTimerRef.current = null;
         void fetchToken(workspaceId, gen);
       }, backoffMs);
     },
-    [workspaceId, fetchToken]
+    [workspaceId, fetchToken, clearProactiveTimer]
   );
 
   if (!workspaceId || !tokenState?.token) {

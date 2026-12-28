@@ -257,6 +257,7 @@ export function KnowledgeBaseCard({ workspaceId }: KnowledgeBaseCardProps) {
       setDocuments((prev) => [optimisticDoc, ...prev]);
       setDocStage(tempId, "uploading");
 
+      let putSucceeded = false;
       try {
         const contentType = resolveContentType(file);
         const presign = await orpc.document.getUploadUrl({
@@ -293,6 +294,7 @@ export function KnowledgeBaseCard({ workspaceId }: KnowledgeBaseCardProps) {
             `Upload to storage failed with status ${uploadRes.status}`
           );
         }
+        putSucceeded = true;
 
         // Transition into Chunking -> Embedding 384d stages
         setDocuments((prev) =>
@@ -346,8 +348,8 @@ export function KnowledgeBaseCard({ workspaceId }: KnowledgeBaseCardProps) {
             d.id === currentId ? { ...d, status: "FAILED" } : d
           )
         );
-        // Clean up orphan UPLOADING DB row if server created one before S3 PUT/ingest failed.
-        if (currentId !== tempId) {
+        // Clean up orphan UPLOADING DB row only if S3 PUT itself failed before ingest ran.
+        if (currentId !== tempId && !putSucceeded) {
           void orpc.document
             .deleteDocument({ workspaceId, documentId: currentId })
             .catch(() => {});

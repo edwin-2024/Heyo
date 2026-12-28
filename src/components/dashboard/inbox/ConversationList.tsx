@@ -353,13 +353,10 @@ export function ConversationList({
             <div
               aria-hidden="true"
               className={cn(
-                "pointer-events-none absolute inset-0 flex items-center gap-1 motion-reduce:transition-none",
+                "pointer-events-none absolute inset-0 flex items-center gap-1 transition-[clip-path] duration-220 ease-[cubic-bezier(0.77,0,0.175,1)] motion-reduce:transition-none",
                 !hasMeasuredTabs && "opacity-0"
               )}
-              style={{
-                clipPath,
-                transition: "clip-path 220ms cubic-bezier(0.77, 0, 0.175, 1)",
-              }}
+              style={{ clipPath }}
             >
               {FILTER_TABS.map((tab) => (
                 <span

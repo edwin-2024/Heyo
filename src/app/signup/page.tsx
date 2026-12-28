@@ -167,9 +167,17 @@ function SignupForm() {
         );
         triggerShake();
       } else {
-        // Verification succeeded!
+        // Verification succeeded — sign in before advancing to workspace setup.
         if (password) {
-          await signIn.email({ email, password }).catch(() => {});
+          const signInRes = await signIn.email({ email, password });
+          if (signInRes?.error) {
+            setErrorMessage(
+              signInRes.error.message ||
+                "Email verified, but automatic sign-in failed. Please sign in to continue."
+            );
+            triggerShake();
+            return;
+          }
         }
         // Move to Step 3: Prompt for Workspace Name
         const defaultWsName = (name.trim() || email.split("@")[0]) + "'s Workspace";
@@ -201,9 +209,12 @@ function SignupForm() {
       router.refresh();
     } catch (err: unknown) {
       console.error("Workspace initialization err:", err);
-      // Fallback redirect to dashboard
-      router.push("/dashboard");
-      router.refresh();
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : "Could not save your Workspace name. Please try again.";
+      setErrorMessage(message);
+      triggerShake();
     } finally {
       setIsCreatingWorkspace(false);
     }

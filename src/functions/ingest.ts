@@ -19,8 +19,6 @@ interface IngestWebhookBody {
   Records?: S3Record[];
 }
 
-let warnedMissingSecret = false;
-
 function verifyBearerSecret(authHeader: string | null, secret: string): boolean {
   const prefix = "Bearer ";
   if (!authHeader || !authHeader.startsWith(prefix)) {
@@ -44,18 +42,19 @@ export default {
     }
 
     const webhookSecret = process.env.INGEST_WEBHOOK_SECRET;
-    if (webhookSecret) {
-      if (!verifyBearerSecret(request.headers.get("authorization"), webhookSecret)) {
-        return new Response(JSON.stringify({ ok: false, error: "Unauthorized" }), {
-          status: 401,
-          headers: { "Content-Type": "application/json" },
-        });
+    if (
+      !webhookSecret ||
+      !verifyBearerSecret(request.headers.get("authorization"), webhookSecret)
+    ) {
+      if (!webhookSecret) {
+        console.error(
+          "[Ingest Function] INGEST_WEBHOOK_SECRET is not set; rejecting request (fail closed)."
+        );
       }
-    } else if (process.env.NODE_ENV === "production" && !warnedMissingSecret) {
-      warnedMissingSecret = true;
-      console.warn(
-        "[Ingest Function] INGEST_WEBHOOK_SECRET is not set in production; requests are unauthenticated."
-      );
+      return new Response(JSON.stringify({ ok: false, error: "Unauthorized" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
     }
 
     try {

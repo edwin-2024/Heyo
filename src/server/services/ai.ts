@@ -269,6 +269,14 @@ CRITICAL RULES:
 Provided Context Passages:
 ${passagesText}`;
 
+  const streamAbort = new AbortController();
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  const resetIdleTimer = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => streamAbort.abort(), 30_000);
+  };
+  resetIdleTimer();
+
   const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
     headers: {
@@ -284,16 +292,18 @@ ${passagesText}`;
         { role: "user", content: queryText },
       ],
     }),
-    signal: AbortSignal.timeout(30_000),
+    signal: streamAbort.signal,
   });
 
   if (!response.ok) {
+    if (idleTimer) clearTimeout(idleTimer);
     const errText = await response.text();
     throw new Error(`Groq synthesis error (${response.status}): ${errText}`);
   }
 
   const reader = response.body?.getReader();
   if (!reader) {
+    if (idleTimer) clearTimeout(idleTimer);
     throw new Error("Response body is not readable");
   }
 
@@ -302,52 +312,61 @@ ${passagesText}`;
   let buffer = "";
   let hasCheckedHandoffPrefix = false;
   let initialBuffer = "";
+  let streamDone = false;
 
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
+  try {
+    while (!streamDone) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      resetIdleTimer();
 
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split("\n");
-    buffer = lines.pop() || "";
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() || "";
 
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed || !trimmed.startsWith("data:")) continue;
-      const dataStr = trimmed.slice(5).trim();
-      if (dataStr === "[DONE]") break;
-
-      try {
-        const parsed = JSON.parse(dataStr) as {
-          choices?: Array<{ delta?: { content?: string } }>;
-        };
-        const deltaContent = parsed.choices?.[0]?.delta?.content;
-        if (!deltaContent) continue;
-
-        fullText += deltaContent;
-
-        // Buffer leading whitespace and `[`-prefixed text up to 25 non-leading chars.
-        if (!hasCheckedHandoffPrefix) {
-          initialBuffer += deltaContent;
-          const trimmedStart = initialBuffer.trimStart();
-          if (trimmedStart.length > 0 && !trimmedStart.startsWith("[")) {
-            hasCheckedHandoffPrefix = true;
-            if (!initialBuffer.includes("[HANDOFF_REQUIRED]")) {
-              onToken?.(initialBuffer);
-            }
-          } else if (trimmedStart.length >= HANDOFF_PREFIX_BUFFER_LEN) {
-            hasCheckedHandoffPrefix = true;
-            if (!initialBuffer.includes("[HANDOFF_REQUIRED]")) {
-              onToken?.(initialBuffer);
-            }
-          }
-        } else if (!fullText.includes("[HANDOFF_REQUIRED]")) {
-          onToken?.(deltaContent);
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed || !trimmed.startsWith("data:")) continue;
+        const dataStr = trimmed.slice(5).trim();
+        if (dataStr === "[DONE]") {
+          streamDone = true;
+          break;
         }
-      } catch {
-        // Ignore malformed SSE chunks.
+
+        try {
+          const parsed = JSON.parse(dataStr) as {
+            choices?: Array<{ delta?: { content?: string } }>;
+          };
+          const deltaContent = parsed.choices?.[0]?.delta?.content;
+          if (!deltaContent) continue;
+
+          fullText += deltaContent;
+
+          // Buffer leading whitespace and `[`-prefixed text up to 25 non-leading chars.
+          if (!hasCheckedHandoffPrefix) {
+            initialBuffer += deltaContent;
+            const trimmedStart = initialBuffer.trimStart();
+            if (trimmedStart.length > 0 && !trimmedStart.startsWith("[")) {
+              hasCheckedHandoffPrefix = true;
+              if (!initialBuffer.includes("[HANDOFF_REQUIRED]")) {
+                onToken?.(initialBuffer);
+              }
+            } else if (trimmedStart.length >= HANDOFF_PREFIX_BUFFER_LEN) {
+              hasCheckedHandoffPrefix = true;
+              if (!initialBuffer.includes("[HANDOFF_REQUIRED]")) {
+                onToken?.(initialBuffer);
+              }
+            }
+          } else if (!fullText.includes("[HANDOFF_REQUIRED]")) {
+            onToken?.(deltaContent);
+          }
+        } catch {
+          // Ignore malformed SSE chunks.
+        }
       }
     }
+  } finally {
+    if (idleTimer) clearTimeout(idleTimer);
   }
 
   if (
@@ -417,7 +436,7 @@ async function persistHandoffAndBroadcast({
 
   const broadcastPayload = buildMessageBroadcastPayload(conversationId, botMessage);
 
-  const broadcasts: Promise<void>[] = [
+  const broadcasts: Promise<boolean>[] = [
     broadcastToPartyKit(chatRoomId, {
       type: "status:changed",
       payload: { status: "WAITING_HUMAN" },
@@ -664,6 +683,7 @@ export async function processVisitorMessageAI({
   let chunkSeq = 0;
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
   let sendChain: Promise<void> = Promise.resolve();
+  let streamHealthy = true;
 
   const clearPendingChunks = () => {
     if (flushTimer) {
@@ -674,16 +694,23 @@ export async function processVisitorMessageAI({
   };
 
   const enqueueChunk = (chunkText: string) => {
-    if (!chunkText) return;
+    if (!chunkText || !streamHealthy) return;
     const seq = chunkSeq++;
     sendChain = sendChain
-      .then(() =>
-        broadcastToPartyKit(chatRoomId, {
+      .then(async () => {
+        if (!streamHealthy) return;
+        const ok = await broadcastToPartyKit(chatRoomId, {
           type: "stream:chunk",
           payload: { conversationId, messageId, chunk: chunkText, seq },
-        })
-      )
-      .catch((err) => console.error("[PartyKit] Failed to stream chunk:", err));
+        });
+        if (!ok) {
+          streamHealthy = false;
+        }
+      })
+      .catch((err) => {
+        streamHealthy = false;
+        console.error("[PartyKit] Failed to stream chunk:", err);
+      });
   };
 
   const flushPendingChunks = () => {

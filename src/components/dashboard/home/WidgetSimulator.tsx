@@ -556,7 +556,12 @@ export function WidgetSimulator({ settings }: WidgetSimulatorProps) {
                                 )}
                               >
                                 <Sparkles className="h-3 w-3 text-emerald-500" />
-                                <span className="font-pixel text-[9px] uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                                <span
+                                  className={cn(
+                                    "font-pixel text-[9px] uppercase tracking-wider",
+                                    isDarkMode ? "text-emerald-400" : "text-emerald-700"
+                                  )}
+                                >
                                   Grounded Answer
                                 </span>
                                 {msg.metadata.latencyMs && (
@@ -583,9 +588,9 @@ export function WidgetSimulator({ settings }: WidgetSimulatorProps) {
                         : "bg-zinc-100 border-zinc-200 text-zinc-500"
                     )}
                   >
-                    <span className="h-1.5 w-1.5 rounded-full bg-current opacity-60 animate-bounce" />
-                    <span className="h-1.5 w-1.5 rounded-full bg-current opacity-60 animate-bounce [animation-delay:0.15s]" />
-                    <span className="h-1.5 w-1.5 rounded-full bg-current opacity-60 animate-bounce [animation-delay:0.3s]" />
+                    <span className="h-1.5 w-1.5 rounded-full bg-current opacity-60 animate-bounce motion-reduce:animate-none" />
+                    <span className="h-1.5 w-1.5 rounded-full bg-current opacity-60 animate-bounce motion-reduce:animate-none [animation-delay:0.15s]" />
+                    <span className="h-1.5 w-1.5 rounded-full bg-current opacity-60 animate-bounce motion-reduce:animate-none [animation-delay:0.3s]" />
                   </div>
                 )}
               </div>
@@ -634,7 +639,7 @@ export function WidgetSimulator({ settings }: WidgetSimulatorProps) {
               {/* Sample Guardrail Quick Test Bar */}
               <div
                 className={cn(
-                  "px-3 py-1.5 border-t flex items-center gap-1.5 overflow-x-auto text-[11px] no-scrollbar",
+                  "px-3 py-1.5 border-t flex items-center gap-1.5 overflow-x-auto text-[11px] scrollbar-none",
                   isDarkMode
                     ? "bg-zinc-900/70 border-zinc-800"
                     : "bg-zinc-50/90 border-zinc-200"

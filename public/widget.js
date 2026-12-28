@@ -112,13 +112,13 @@
   function applyLayout() {
     if (!isExpanded) {
       restoreBodyOverflow();
-      setProp("width", "88px");
-      setProp("height", "88px");
+      setProp("width", "64px");
+      setProp("height", "64px");
       setProp("max-height", "none");
-      setProp("bottom", "12px");
-      setProp("box-shadow", "none");
-      setProp("border-radius", "0");
-      applyHorizontalOffset("12px");
+      setProp("bottom", "16px");
+      setProp("box-shadow", "0 12px 32px -8px rgba(0,0,0,0.35)");
+      setProp("border-radius", "9999px");
+      applyHorizontalOffset("16px");
       return;
     }
 
@@ -137,7 +137,7 @@
       setProp("height", "640px");
       setProp("max-height", "calc(100vh - 40px)");
       setProp("bottom", "20px");
-      setProp("box-shadow", "0 10px 40px -10px rgba(0,0,0,0.2)");
+      setProp("box-shadow", "none");
       setProp("border-radius", "16px");
       applyHorizontalOffset("20px");
     }
@@ -176,6 +176,8 @@
       try {
         localStorage.removeItem(storageKey);
       } catch (e) {}
+      isExpanded = false;
+      applyLayout();
       visitorToken = createToken();
       writeToken(visitorToken);
       iframe.src = buildEmbedUrl();

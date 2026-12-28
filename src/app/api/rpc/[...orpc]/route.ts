@@ -2,6 +2,7 @@ import { RPCHandler } from "@orpc/server/fetch";
 import { appRouter } from "@/server/routers/app";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 const handler = new RPCHandler(appRouter);
 

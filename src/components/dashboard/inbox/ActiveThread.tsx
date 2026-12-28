@@ -595,9 +595,9 @@ export function ActiveThread({
                   size="sm"
                 />
                 <div className="flex items-center gap-1.5 px-3 py-2 rounded-2xl rounded-bl-xs bg-muted/60 border border-border/70 text-foreground text-xs shadow-xs">
-                  <span className="h-1.5 w-1.5 rounded-full bg-foreground/60 animate-bounce [animation-delay:-0.3s]" />
-                  <span className="h-1.5 w-1.5 rounded-full bg-foreground/60 animate-bounce [animation-delay:-0.15s]" />
-                  <span className="h-1.5 w-1.5 rounded-full bg-foreground/60 animate-bounce" />
+                  <span className="h-1.5 w-1.5 rounded-full bg-foreground/60 animate-bounce motion-reduce:animate-none [animation-delay:-0.3s]" />
+                  <span className="h-1.5 w-1.5 rounded-full bg-foreground/60 animate-bounce motion-reduce:animate-none [animation-delay:-0.15s]" />
+                  <span className="h-1.5 w-1.5 rounded-full bg-foreground/60 animate-bounce motion-reduce:animate-none" />
                   <span className="text-[11px] text-muted-foreground ml-1 font-medium">
                     {conversation.visitor.name} is typing...
                   </span>

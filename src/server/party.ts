@@ -3,7 +3,7 @@ let warnedMissingSecret = false;
 export async function broadcastToPartyKit(
   roomId: string,
   event: { type: string; payload: unknown }
-): Promise<void> {
+): Promise<boolean> {
   const secret = process.env.PARTYKIT_ADMIN_SECRET;
 
   if (!secret) {
@@ -13,7 +13,7 @@ export async function broadcastToPartyKit(
         "[PartyKit] PARTYKIT_ADMIN_SECRET is not set; skipping real-time broadcast."
       );
     }
-    return;
+    return false;
   }
 
   try {
@@ -35,8 +35,11 @@ export async function broadcastToPartyKit(
       console.error(
         `[PartyKit] Broadcast failed (${roomId}): ${response.status} ${response.statusText}`
       );
+      return false;
     }
+    return true;
   } catch (error) {
     console.error(`[PartyKit] Broadcast error (${roomId}):`, error);
+    return false;
   }
 }

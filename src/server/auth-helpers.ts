@@ -16,11 +16,30 @@ type AuthSession = {
 
 const DEMO_OWNER_ID = "demo-operator-1";
 
-export function isProdRuntime(): boolean {
-  return (
-    process.env.NODE_ENV === "production" &&
-    process.env.NEXT_PHASE !== "phase-production-build"
-  );
+export function pickPublicWidgetSettings(settings: {
+  brandTitle: string;
+  botDisplayName: string;
+  primaryColor: string;
+  themeMode: string;
+  position: string;
+  botAvatarType: string;
+  customAvatarUrl: string | null;
+  welcomeMessage: string;
+  allowHumanEscalation: boolean;
+  suggestedQuestions: string | null;
+}) {
+  return {
+    brandTitle: settings.brandTitle,
+    botDisplayName: settings.botDisplayName,
+    primaryColor: settings.primaryColor,
+    themeMode: settings.themeMode,
+    position: settings.position,
+    botAvatarType: settings.botAvatarType,
+    customAvatarUrl: settings.customAvatarUrl ?? "",
+    welcomeMessage: settings.welcomeMessage,
+    allowHumanEscalation: settings.allowHumanEscalation,
+    suggestedQuestions: settings.suggestedQuestions ?? "[]",
+  };
 }
 
 export function safeEqual(a: string, b: string): boolean {

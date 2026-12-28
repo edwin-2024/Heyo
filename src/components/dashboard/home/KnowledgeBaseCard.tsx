@@ -426,9 +426,9 @@ export function KnowledgeBaseCard({ workspaceId }: KnowledgeBaseCardProps) {
     }
   };
 
-  // 4. Optimistic delete with clean rollback + toast notification
+  // 4. Optimistic delete with targeted ID rollback (preserves concurrent uploads/updates)
   const handleDelete = async (documentId: string) => {
-    const previousDocs = documents;
+    const targetDoc = documents.find((d) => d.id === documentId);
     setDeletingId(documentId);
     setDeleteConfirmId(null);
     setDocuments((prev) => prev.filter((d) => d.id !== documentId));
@@ -442,7 +442,11 @@ export function KnowledgeBaseCard({ workspaceId }: KnowledgeBaseCardProps) {
       const errorMsg =
         err instanceof Error ? err.message : "Failed to delete Document";
       console.error("Failed to delete Document:", err);
-      setDocuments(previousDocs);
+      if (targetDoc) {
+        setDocuments((prev) =>
+          prev.some((d) => d.id === documentId) ? prev : [targetDoc, ...prev]
+        );
+      }
       setErrorMessage(`Failed to delete Document: ${errorMsg}`);
       toast.error(errorMsg);
     } finally {

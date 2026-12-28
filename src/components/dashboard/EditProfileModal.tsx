@@ -192,18 +192,28 @@ export function EditProfileModal({
                 )}
               </div>
 
-              {/* Upload trigger overlay */}
-              <label className="absolute inset-0 rounded-2xl bg-black/50 opacity-0 group-hover:opacity-100 flex flex-col items-center justify-center text-white text-[10px] cursor-pointer transition-opacity duration-150 [transition-timing-function:cubic-bezier(0.23,1,0.32,1)] backdrop-blur-xs">
+              {/* Upload trigger overlay (accessible to hover, focus, and touch) */}
+              <label className="absolute inset-0 rounded-2xl bg-black/50 opacity-0 group-hover:opacity-100 focus-within:opacity-100 flex flex-col items-center justify-center text-white text-[10px] cursor-pointer transition-opacity duration-150 [transition-timing-function:cubic-bezier(0.23,1,0.32,1)] backdrop-blur-xs focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2 focus-within:ring-offset-background">
                 <Camera className="h-5 w-5 mb-0.5" />
                 <span>Upload</span>
                 <input
                   type="file"
                   accept="image/png,image/jpeg,image/webp,image/gif"
-                  className="hidden"
+                  className="sr-only"
                   onChange={handleFileUpload}
                 />
               </label>
             </div>
+            <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground hover:text-foreground cursor-pointer transition-colors duration-150 focus-within:underline">
+              <Camera className="h-3.5 w-3.5" />
+              <span>Upload image</span>
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                className="sr-only"
+                onChange={handleFileUpload}
+              />
+            </label>
 
             {uploadError && (
               <p className="text-[11px] text-destructive font-medium text-center">

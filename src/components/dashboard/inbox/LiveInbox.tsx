@@ -495,7 +495,7 @@ export function LiveInbox({
     return () => {
       mounted = false;
     };
-  }, [workspaceIdProp]);
+  }, [effectiveWorkspaceProp]);
 
   const triggerWaitingPulse = useCallback((conversationId: string) => {
     if (pulseTimersRef.current[conversationId]) {
@@ -581,6 +581,14 @@ export function LiveInbox({
                   nextMessages =
                     pendingIdx !== -1
                       ? found.messages.map((m, idx) => (idx === pendingIdx ? newMessage : m))
+                      : [...found.messages, newMessage];
+                } else if (mappedMsg.sender === "ai") {
+                  const streamIdx = found.messages.findIndex(
+                    (m) => m.streaming || m.id.startsWith("ai_msg_")
+                  );
+                  nextMessages =
+                    streamIdx !== -1
+                      ? found.messages.map((m, idx) => (idx === streamIdx ? newMessage : m))
                       : [...found.messages, newMessage];
                 } else {
                   nextMessages = [...found.messages, newMessage];
@@ -1394,8 +1402,9 @@ export function LiveInbox({
             {selectedConversation && (
               <div
                 aria-hidden={!showInspector}
+                inert={!showInspector}
                 className={cn(
-                  "absolute inset-0 z-30 flex justify-end transition-opacity duration-200 ease-out motion-reduce:transition-none",
+                  "absolute inset-0 z-30 flex justify-end transition-opacity duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none",
                   showInspector
                     ? "opacity-100 pointer-events-auto"
                     : "opacity-0 pointer-events-none"

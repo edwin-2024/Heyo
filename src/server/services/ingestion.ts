@@ -4,6 +4,7 @@ import { extractText } from "unpdf";
 import { getEncoding } from "js-tiktoken";
 import { prisma } from "@/server/db";
 import { broadcastToPartyKit } from "@/server/party";
+import { pickPublicWidgetSettings } from "@/server/auth-helpers";
 import { getDocumentBuffer } from "@/server/storage";
 import { generateEmbeddings } from "./embedding";
 
@@ -176,12 +177,16 @@ export async function ingestDocument({
   workspaceId: string;
   documentId: string;
 }): Promise<{ success: boolean; chunksCount: number }> {
-  // Atomic claim guard prevents duplicate concurrent ingestion of the same document.
+  // Atomic claim guard prevents duplicate concurrent ingestion while allowing stale-lease recovery.
+  const staleProcessingCutoff = new Date(Date.now() - 5 * 60_000);
   const claim = await prisma.document.updateMany({
     where: {
       id: documentId,
       workspaceId,
-      status: { not: "PROCESSING" },
+      OR: [
+        { status: { not: "PROCESSING" } },
+        { updatedAt: { lt: staleProcessingCutoff } },
+      ],
     },
     data: {
       status: "PROCESSING",
@@ -300,7 +305,7 @@ export async function ingestDocument({
           type: "settings:updated",
           payload: {
             workspaceId,
-            settings: updatedSettings,
+            settings: pickPublicWidgetSettings(updatedSettings),
           },
         });
       }

@@ -580,12 +580,10 @@ export function EmbedClient({
     } catch {
       // ignore storage errors
     }
+    setExpanded(false);
+    setIsClosing(false);
+    setIsPanelVisible(false);
     postToParent({ type: "heyo:reset_session" });
-    const newToken =
-      "v_" + (typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : Date.now());
-    const url = new URL(window.location.href);
-    url.searchParams.set("visitor_token", newToken);
-    window.location.href = url.toString();
   };
 
   const handleRequestHuman = async () => {
@@ -873,6 +871,10 @@ export function EmbedClient({
           transform: none !important;
           transition: opacity 120ms ease !important;
         }
+        .heyo-dot {
+          animation: none !important;
+          opacity: 0.7;
+        }
       }
     `}</style>
   );
@@ -909,7 +911,7 @@ export function EmbedClient({
             type="button"
             onClick={openWidget}
             aria-label="Open support chat"
-            className="heyo-launcher-btn flex h-14 w-14 items-center justify-center rounded-full shadow-2xl cursor-pointer relative focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
+            className="heyo-launcher-btn flex h-full w-full items-center justify-center rounded-full cursor-pointer relative focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 focus-visible:ring-inset"
             style={{ backgroundColor: currentSettings.primaryColor }}
           >
             {currentSettings.botAvatarType === "custom" && currentSettings.customAvatarUrl ? (

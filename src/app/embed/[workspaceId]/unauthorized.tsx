@@ -82,7 +82,7 @@ export function UnauthorizedOrigin({
           onClick={toggle}
           aria-label="Domain Unauthorized"
           title="Heyo Widget: Unauthorized Host Origin. Click to inspect."
-          className="heyo-unauth-btn flex h-14 w-14 items-center justify-center rounded-full shadow-2xl cursor-pointer relative bg-rose-600 text-white border-2 border-white/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+          className="heyo-unauth-btn flex h-full w-full items-center justify-center rounded-full shadow-2xl cursor-pointer relative bg-rose-600 text-white border-2 border-white/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
         >
           <ShieldAlert className="h-6 w-6 text-white" />
         </button>
@@ -119,12 +119,14 @@ export function UnauthorizedOrigin({
               {clientOrigin || "(Empty Origin)"}
             </code>
           </div>
-          <div className="p-2.5 rounded-xl bg-zinc-900 border border-zinc-800 text-[11px] space-y-1">
-            <div className="text-zinc-400">Current Allowed Domains:</div>
-            <code className="text-amber-300 font-mono text-[10px] block break-all">
-              {allowedDomains || "(None configured)"}
-            </code>
-          </div>
+          {process.env.NODE_ENV !== "production" && (
+            <div className="p-2.5 rounded-xl bg-zinc-900 border border-zinc-800 text-[11px] space-y-1">
+              <div className="text-zinc-400">Current Allowed Domains:</div>
+              <code className="text-amber-300 font-mono text-[10px] block break-all">
+                {allowedDomains || "(None configured)"}
+              </code>
+            </div>
+          )}
         </div>
 
         <div className="p-3 rounded-xl bg-rose-950/40 border border-rose-800/40 text-[11px] text-zinc-300 space-y-1.5">

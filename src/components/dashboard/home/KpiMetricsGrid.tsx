@@ -218,7 +218,7 @@ export function KpiMetricsGrid({ workspaceId }: KpiMetricsGridProps) {
               <div className="flex items-center justify-between text-[11px] text-muted-foreground pt-1 border-t border-border/50">
                 <span className="truncate">Pre-retrieval off-topic gate</span>
                 <span className="font-mono text-[10px] text-muted-foreground shrink-0">
-                  llama-3.1-8b
+                  Step 3 Gate
                 </span>
               </div>
             </div>
@@ -248,7 +248,7 @@ export function KpiMetricsGrid({ workspaceId }: KpiMetricsGridProps) {
                   {metrics.activeCount}
                 </span>
                 <span className="text-xs text-muted-foreground">
-                  {metrics.activeCount === 1 ? "open thread" : "total active"}
+                  {metrics.activeCount === 1 ? "open Conversation" : "total active"}
                 </span>
               </div>
               <div className="flex items-center justify-between text-[10px] text-muted-foreground pt-1 border-t border-border/50 tabular-nums">

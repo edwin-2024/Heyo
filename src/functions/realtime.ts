@@ -79,6 +79,8 @@ function teardownListener(status: ListenerStatus) {
   scheduleReconnect();
 }
 
+const INSTANCE_ID = crypto.randomUUID();
+
 function initListener() {
   const directConnStr = process.env.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL;
   if (!directConnStr || listener) {
@@ -107,7 +109,12 @@ function initListener() {
     client.on("notification", (msg) => {
       if (!msg.payload) return;
       try {
-        const parsed = JSON.parse(msg.payload) as { roomId?: unknown; body?: unknown };
+        const parsed = JSON.parse(msg.payload) as {
+          roomId?: unknown;
+          body?: unknown;
+          originId?: unknown;
+        };
+        if (parsed.originId === INSTANCE_ID) return;
         if (typeof parsed.roomId !== "string" || parsed.body === undefined) return;
 
         const sockets = rooms.get(parsed.roomId);
@@ -214,9 +221,14 @@ async function broadcast(
   const p = getPool();
   if (p) {
     try {
-      const payload = JSON.stringify({ roomId, body });
-      if (Buffer.byteLength(payload, "utf8") < MAX_PG_NOTIFY_BYTES) {
+      const payload = JSON.stringify({ roomId, body, originId: INSTANCE_ID });
+      const byteLength = Buffer.byteLength(payload, "utf8");
+      if (byteLength < MAX_PG_NOTIFY_BYTES) {
         await p.query("SELECT pg_notify($1, $2)", [CHANNEL, payload]);
+      } else {
+        console.warn(
+          `[realtime pg_notify] skipped oversize payload (${byteLength} bytes) for room ${roomId}`
+        );
       }
     } catch (err) {
       console.error("[realtime pg_notify error]", err);

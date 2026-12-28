@@ -9,9 +9,7 @@ import { WidgetSettings, DEFAULT_WIDGET_SETTINGS, toWidgetSettings } from "./typ
 import type { DashboardWorkspace } from "@/app/dashboard/_lib/get-workspace";
 import { useDashboardOptional } from "@/components/dashboard/DashboardContext";
 import { orpc } from "@/lib/orpc";
-import { Check, Loader2 } from "lucide-react";
 import { toast } from "sonner";
-import { cn } from "@/lib/utils";
 
 interface HomeDashboardOverviewProps {
   userName?: string | null;
@@ -56,10 +54,16 @@ export function HomeDashboardOverview({
     setWorkspaceName(resolvedSourceWorkspace.name);
     if (resolvedSourceWorkspace.id !== settings.workspaceId) {
       setSettings(buildSettingsFromWorkspace(resolvedSourceWorkspace));
+    } else {
+      const nextBrandTitle = resolvedSourceWorkspace.widgetSettings?.brandTitle;
+      if (nextBrandTitle && nextBrandTitle !== settings.brandTitle) {
+        setSettings((prev) => ({ ...prev, brandTitle: nextBrandTitle }));
+      }
     }
   }, [
     resolvedSourceWorkspace,
     settings.workspaceId,
+    settings.brandTitle,
   ]);
 
   // Fallback load ONLY if initialWorkspace was not passed from server
@@ -198,31 +202,8 @@ export function HomeDashboardOverview({
 
   return (
     <div className="space-y-8 max-w-7xl mx-auto pb-16">
-      {/* 1. Top Header Banner with smooth Save Status Indicator */}
-      <div className="relative">
-        <HeaderBanner userName={userName} workspaceName={workspaceName} />
-        <div
-          aria-live="polite"
-          className={cn(
-            "pointer-events-none absolute top-4 right-4 sm:top-6 sm:right-6 transition-[opacity,transform] duration-200 [transition-timing-function:cubic-bezier(0.23,1,0.32,1)]",
-            saveStatus === "idle"
-              ? "opacity-0 -translate-y-1"
-              : "opacity-100 translate-y-0"
-          )}
-        >
-          {saveStatus === "saving" ? (
-            <div className="flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-muted text-muted-foreground border border-border shadow-xs">
-              <Loader2 className="h-3 w-3 animate-spin text-primary" />
-              <span>Saving...</span>
-            </div>
-          ) : saveStatus === "saved" ? (
-            <div className="flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 shadow-xs">
-              <Check className="h-3 w-3" />
-              <span>Saved</span>
-            </div>
-          ) : null}
-        </div>
-      </div>
+      {/* 1. Top Header Banner */}
+      <HeaderBanner userName={userName} workspaceName={workspaceName} />
 
       {/* 2. Top-line Operator KPI Health Metrics Grid */}
       <KpiMetricsGrid workspaceId={settings.workspaceId} />

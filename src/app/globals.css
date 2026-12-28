@@ -792,10 +792,13 @@ button {
   .appear,
   .badge-star,
   .hero-serif-em,
-  .auth-step-in,
-  .auth-shake {
+  .auth-step-in {
     animation: heyo-reduced-fade 160ms ease both;
     transform: none;
+  }
+
+  .auth-shake {
+    animation: none;
   }
 
   .heyo-dialog-content[data-state="open"],

@@ -5,6 +5,7 @@ import { prisma } from "@/server/db";
 import {
   getSessionUser,
   getSessionUserId,
+  pickPublicWidgetSettings,
   requireWorkspaceOwner,
 } from "@/server/auth-helpers";
 import { getPresignedAvatarUploadUrl } from "@/server/storage";
@@ -85,6 +86,7 @@ export const workspaceRouter = {
     .input(z.object({ workspaceId: z.string().min(1).optional() }).optional())
     .handler(async ({ input }) => {
       if (input?.workspaceId) {
+        await requireWorkspaceOwner(input.workspaceId);
         const found = await prisma.workspace.findUnique({
           where: { id: input.workspaceId },
           include: { widgetSettings: true },
@@ -202,6 +204,7 @@ export const workspaceRouter = {
   getWidgetSettings: pub
     .input(z.object({ workspaceId: z.string().min(1) }))
     .handler(async ({ input }) => {
+      await requireWorkspaceOwner(input.workspaceId);
       const settings = await prisma.widgetSettings.findUnique({
         where: { workspaceId: input.workspaceId },
       });
@@ -258,12 +261,12 @@ export const workspaceRouter = {
         },
       });
 
-      // Broadcast to `settings_${workspaceId}` with `settings:updated` per widget contract.
+      // Broadcast only public display settings to `settings_${workspaceId}`.
       await broadcastToPartyKit(`settings_${input.workspaceId}`, {
         type: "settings:updated",
         payload: {
           workspaceId: input.workspaceId,
-          settings: updated,
+          settings: pickPublicWidgetSettings(updated),
         },
       });
 

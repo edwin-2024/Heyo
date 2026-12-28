@@ -314,7 +314,7 @@ export function LandingClient({ initialHasSession }: LandingClientProps) {
             {/* Mobile Hamburger Button */}
             <button
               type="button"
-              className="min-[901px]:hidden flex flex-col justify-center items-center w-[42px] h-[42px] rounded-[6px] border border-[var(--border)] bg-[rgba(8,8,8,0.55)] hover:border-[rgba(255,255,255,0.32)] hover:bg-[rgba(255,255,255,0.05)] transition-colors duration-150 ease-[var(--ease-out)] active:scale-[0.97] cursor-pointer z-60"
+              className="min-[901px]:hidden flex flex-col justify-center items-center w-[42px] h-[42px] rounded-[6px] border border-white/15 bg-[rgba(8,8,8,0.55)] hover:border-[rgba(255,255,255,0.32)] hover:bg-[rgba(255,255,255,0.05)] transition-colors duration-150 ease-[var(--ease-out)] active:scale-[0.97] cursor-pointer z-60"
               onClick={() => setMenuOpen(!menuOpen)}
               aria-controls="site-nav"
               aria-expanded={menuOpen}

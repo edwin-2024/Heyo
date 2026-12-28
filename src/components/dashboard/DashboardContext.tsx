@@ -114,6 +114,7 @@ export function DashboardProvider({
   const listenersRef = useRef<Set<InboxEventListener>>(new Set());
   const isRefreshingRef = useRef<boolean>(false);
   const pendingRefreshRef = useRef<boolean>(false);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Sync if server-provided initialWorkspace identity changes across hard navigations
   useEffect(() => {
@@ -151,6 +152,29 @@ export function DashboardProvider({
     setMetricsRevision((rev) => rev + 1);
   }, []);
 
+  const scheduleCountsRefresh = useCallback(
+    (wsId: string) => {
+      if (!wsId) return;
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+      }
+      debounceTimerRef.current = setTimeout(() => {
+        debounceTimerRef.current = null;
+        setMetricsRevision((rev) => rev + 1);
+        void refreshWaitingCount(wsId);
+      }, 150);
+    },
+    [refreshWaitingCount]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+      }
+    };
+  }, []);
+
   const handleInboxSocketEvent = useCallback(
     (event: InboxSocketEvent) => {
       for (const listener of listenersRef.current) {
@@ -161,13 +185,10 @@ export function DashboardProvider({
         event.type === "conversation:status_changed" ||
         event.type === "conversation:updated"
       ) {
-        setMetricsRevision((rev) => rev + 1);
-        if (workspace.id) {
-          void refreshWaitingCount(workspace.id);
-        }
+        scheduleCountsRefresh(workspace.id);
       }
     },
-    [refreshWaitingCount, workspace.id]
+    [scheduleCountsRefresh, workspace.id]
   );
 
   // Synchronize local status updates dispatched by LiveInbox actions

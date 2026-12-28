@@ -38,6 +38,9 @@ function validateEmbeddingVectors(vectors: number[][], expectedCount: number): n
         }.`
       );
     }
+    if (!vec.every((v) => typeof v === "number" && Number.isFinite(v))) {
+      throw new Error(`Invalid non-finite embedding value at index ${i}.`);
+    }
   }
   return vectors;
 }

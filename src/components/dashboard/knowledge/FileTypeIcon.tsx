@@ -19,18 +19,11 @@ export function FileTypeIcon({
   const ext = fileName.split(".").pop()?.toLowerCase();
   const isPdf = ext === "pdf" || contentType.includes("pdf");
   const isMd = ext === "md" || contentType.includes("markdown");
-  const isTxt = ext === "txt" || contentType.includes("text/plain");
 
   const sizeClasses = {
     sm: "h-6 w-6 text-[9px]",
     md: "h-8 w-8 text-[10px]",
     lg: "h-10 w-10 text-xs",
-  };
-
-  const iconSizes = {
-    sm: "h-3.5 w-3.5",
-    md: "h-4 w-4",
-    lg: "h-5 w-5",
   };
 
   if (isPdf) {
@@ -44,7 +37,9 @@ export function FileTypeIcon({
         )}
         title="PDF Document"
       >
-        <span className="font-mono font-extrabold uppercase leading-none">PDF</span>
+        <span className="font-mono font-extrabold uppercase leading-none">
+          PDF
+        </span>
       </div>
     );
   }
@@ -60,7 +55,9 @@ export function FileTypeIcon({
         )}
         title="Markdown Document"
       >
-        <span className="font-mono font-extrabold uppercase leading-none">MD</span>
+        <span className="font-mono font-extrabold uppercase leading-none">
+          MD
+        </span>
       </div>
     );
   }
@@ -75,7 +72,9 @@ export function FileTypeIcon({
       )}
       title="Plain Text Document"
     >
-      <span className="font-mono font-extrabold uppercase leading-none">TXT</span>
+      <span className="font-mono font-extrabold uppercase leading-none">
+        TXT
+      </span>
     </div>
   );
 }

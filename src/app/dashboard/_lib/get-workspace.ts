@@ -105,14 +105,20 @@ export const getDashboardContext = cache(async (): Promise<DashboardContextData>
 
   const userName = user.name || "Operator";
 
-  let workspace = await prisma.workspace.findFirst({
-    where: { ownerUserId: user.id },
-    include: { widgetSettings: true },
-    orderBy: { createdAt: "desc" },
-  });
+  const workspace = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${user.id}))`;
 
-  if (!workspace) {
-    workspace = await prisma.workspace.create({
+    const existing = await tx.workspace.findFirst({
+      where: { ownerUserId: user.id },
+      include: { widgetSettings: true },
+      orderBy: { createdAt: "desc" },
+    });
+
+    if (existing) {
+      return existing;
+    }
+
+    return tx.workspace.create({
       data: {
         name: `${userName}'s Workspace`,
         ownerUserId: user.id,
@@ -125,7 +131,7 @@ export const getDashboardContext = cache(async (): Promise<DashboardContextData>
       },
       include: { widgetSettings: true },
     });
-  }
+  });
 
   const waitingCount = await prisma.conversation.count({
     where: {

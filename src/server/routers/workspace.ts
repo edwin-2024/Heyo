@@ -10,6 +10,7 @@ import {
 } from "@/server/auth-helpers";
 import { getPresignedAvatarUploadUrl } from "@/server/storage";
 import { broadcastToPartyKit } from "@/server/party";
+import { signRealtimeToken } from "@/server/realtime-token";
 
 const HEX_COLOR_REGEX = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 const MAX_AVATAR_SIZE_BYTES = 2 * 1024 * 1024;
@@ -294,6 +295,24 @@ export const workspaceRouter = {
         workspaceId: input.workspaceId,
         contentType: input.contentType,
         fileSize: input.fileSize,
+      });
+    }),
+
+  getRealtimeToken: pub
+    .input(z.object({ workspaceId: z.string().min(1) }))
+    .handler(async ({ input }) => {
+      await requireWorkspaceOwner(input.workspaceId);
+
+      const secret = process.env.PARTYKIT_ADMIN_SECRET;
+      if (!secret) {
+        throw new ORPCError("INTERNAL_SERVER_ERROR", {
+          message: "Realtime signing secret is not configured.",
+        });
+      }
+
+      return signRealtimeToken({
+        roomId: `inbox_${input.workspaceId}`,
+        secret,
       });
     }),
 };

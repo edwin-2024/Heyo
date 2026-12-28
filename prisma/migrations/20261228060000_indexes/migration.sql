@@ -13,5 +13,15 @@ CREATE INDEX IF NOT EXISTS "Document_workspaceId_createdAt_idx"
 CREATE INDEX IF NOT EXISTS "Document_storagePath_idx"
   ON "Document" ("storagePath");
 
+-- Deduplicate pre-existing rows before enforcing uniqueness (keep newest row per documentId + chunkIndex).
+DELETE FROM "DocumentChunk" a
+USING "DocumentChunk" b
+WHERE a."documentId" = b."documentId"
+  AND a."chunkIndex" = b."chunkIndex"
+  AND (
+    a."createdAt" < b."createdAt"
+    OR (a."createdAt" = b."createdAt" AND a."id" < b."id")
+  );
+
 CREATE UNIQUE INDEX IF NOT EXISTS "DocumentChunk_documentId_chunkIndex_key"
   ON "DocumentChunk" ("documentId", "chunkIndex");

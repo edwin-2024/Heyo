@@ -1,4 +1,24 @@
 import type * as Party from "partykit/server";
+import { verifyRealtimeToken } from "../src/server/realtime-token";
+
+function safeDecodeURIComponent(value: string): string | null {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return null;
+  }
+}
+
+function getAdminSecret(lobby?: Party.Lobby): string | undefined {
+  const envSecret = lobby?.env?.PARTYKIT_ADMIN_SECRET;
+  if (typeof envSecret === "string" && envSecret.length > 0) {
+    return envSecret;
+  }
+  if (typeof process !== "undefined" && process.env.PARTYKIT_ADMIN_SECRET) {
+    return process.env.PARTYKIT_ADMIN_SECRET;
+  }
+  return undefined;
+}
 
 function constantTimeEquals(a: string, b: string): boolean {
   if (a.length !== b.length) {
@@ -13,6 +33,32 @@ function constantTimeEquals(a: string, b: string): boolean {
 
 export default class HeyoPartyServer implements Party.Server {
   static options = { hibernate: true };
+
+  static async onBeforeConnect(req: Party.Request, lobby: Party.Lobby) {
+    const roomId = safeDecodeURIComponent(lobby.id);
+    if (!roomId) {
+      return new Response("Bad Request", { status: 400 });
+    }
+
+    if (roomId.startsWith("inbox_")) {
+      const secret = getAdminSecret(lobby);
+      if (!secret) {
+        console.warn(
+          "[partykit] PARTYKIT_ADMIN_SECRET is not set; rejecting inbox WebSocket upgrade."
+        );
+        return new Response("Unauthorized", { status: 401 });
+      }
+
+      const url = new URL(req.url);
+      const token = url.searchParams.get("token");
+      const valid = await verifyRealtimeToken({ roomId, token, secret });
+      if (!valid) {
+        return new Response("Unauthorized", { status: 401 });
+      }
+    }
+
+    return req;
+  }
 
   constructor(readonly room: Party.Room) {}
 

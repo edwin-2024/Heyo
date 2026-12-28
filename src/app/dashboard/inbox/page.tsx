@@ -1,19 +1,10 @@
-import { auth } from "@/lib/auth/server";
-import { redirect } from "next/navigation";
-import { DashboardShell } from "@/components/dashboard/DashboardShell";
+import { getDashboardContext } from "@/app/dashboard/_lib/get-workspace";
+import { InboxClient } from "./InboxClient";
 
 export const dynamic = "force-dynamic";
 
 export default async function InboxPage() {
-  const { data: rawSession } = await auth.getSession();
-  if (!rawSession?.user) {
-    redirect("/login");
-  }
+  const { workspace } = await getDashboardContext();
 
-  // Reject unverified users and redirect them to complete their OTP verification
-  if (!(rawSession.user as any).emailVerified) {
-    redirect(`/signup?verify=true&email=${encodeURIComponent(rawSession.user.email || "")}`);
-  }
-
-  return <DashboardShell initialTab="inbox" initialSession={rawSession} />;
+  return <InboxClient workspaceId={workspace.id} />;
 }

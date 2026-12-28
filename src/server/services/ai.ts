@@ -271,50 +271,56 @@ ${passagesText}`;
 
   const streamAbort = new AbortController();
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearIdleTimer = () => {
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+  };
   const resetIdleTimer = () => {
-    if (idleTimer) clearTimeout(idleTimer);
+    clearIdleTimer();
     idleTimer = setTimeout(() => streamAbort.abort(), 30_000);
   };
-  resetIdleTimer();
 
-  const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model: "openai/gpt-oss-120b",
-      temperature: 0.0,
-      stream: true,
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: queryText },
-      ],
-    }),
-    signal: streamAbort.signal,
-  });
-
-  if (!response.ok) {
-    if (idleTimer) clearTimeout(idleTimer);
-    const errText = await response.text();
-    throw new Error(`Groq synthesis error (${response.status}): ${errText}`);
-  }
-
-  const reader = response.body?.getReader();
-  if (!reader) {
-    if (idleTimer) clearTimeout(idleTimer);
-    throw new Error("Response body is not readable");
-  }
-
-  const decoder = new TextDecoder();
   let fullText = "";
-  let buffer = "";
   let hasCheckedHandoffPrefix = false;
   let initialBuffer = "";
-  let streamDone = false;
 
   try {
+    resetIdleTimer();
+
+    const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: "openai/gpt-oss-120b",
+        temperature: 0.0,
+        stream: true,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: queryText },
+        ],
+      }),
+      signal: streamAbort.signal,
+    });
+
+    if (!response.ok) {
+      const errText = await response.text();
+      throw new Error(`Groq synthesis error (${response.status}): ${errText}`);
+    }
+
+    const reader = response.body?.getReader();
+    if (!reader) {
+      throw new Error("Response body is not readable");
+    }
+
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let streamDone = false;
+
     while (!streamDone) {
       const { value, done } = await reader.read();
       if (done) break;
@@ -366,7 +372,7 @@ ${passagesText}`;
       }
     }
   } finally {
-    if (idleTimer) clearTimeout(idleTimer);
+    clearIdleTimer();
   }
 
   if (

@@ -92,18 +92,27 @@ export async function getPresignedAvatarUploadUrl({
 }
 
 const ALLOWED_DOCUMENT_EXTENSIONS = [".pdf", ".md", ".txt"];
-const ALLOWED_DOCUMENT_CONTENT_TYPES = [
-  "application/pdf",
-  "text/markdown",
-  "text/plain",
-  "text/x-markdown",
-];
+const ALLOWED_DOCUMENT_MIME_BY_EXT: Record<string, readonly string[]> = {
+  ".pdf": ["application/pdf"],
+  ".md": ["text/markdown", "text/x-markdown", "text/plain"],
+  ".txt": ["text/plain"],
+};
 const MAX_DOCUMENT_FILE_SIZE = 10 * 1024 * 1024; // 10MB
 
 export function sanitizeStorageFileName(fileName: string): string {
   const baseName = path.basename(fileName);
   const sanitized = baseName.replace(/[^a-zA-Z0-9._-]/g, "_").replace(/^\.+/, "");
   return sanitized || "document";
+}
+
+export function isAllowedDocumentType(fileName: string, contentType: string): boolean {
+  const safeFileName = sanitizeStorageFileName(fileName);
+  const lastDot = safeFileName.lastIndexOf(".");
+  const ext = lastDot >= 0 ? safeFileName.slice(lastDot).toLowerCase() : "";
+  if (!Object.hasOwn(ALLOWED_DOCUMENT_MIME_BY_EXT, ext)) {
+    return false;
+  }
+  return ALLOWED_DOCUMENT_MIME_BY_EXT[ext].includes(contentType);
 }
 
 export async function getPresignedDocumentUploadUrl({
@@ -120,12 +129,7 @@ export async function getPresignedDocumentUploadUrl({
   assertStorageConfigured();
 
   const safeFileName = sanitizeStorageFileName(fileName);
-  const lastDot = safeFileName.lastIndexOf(".");
-  const ext = lastDot >= 0 ? safeFileName.slice(lastDot).toLowerCase() : "";
-  const isExtAllowed = ALLOWED_DOCUMENT_EXTENSIONS.includes(ext);
-  const isTypeAllowed = ALLOWED_DOCUMENT_CONTENT_TYPES.includes(contentType);
-
-  if (!isExtAllowed || !isTypeAllowed) {
+  if (!isAllowedDocumentType(safeFileName, contentType)) {
     throw new Error(
       `Invalid document type. Allowed extensions: ${ALLOWED_DOCUMENT_EXTENSIONS.join(", ")}`
     );

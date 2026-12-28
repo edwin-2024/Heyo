@@ -23,7 +23,7 @@ type FeatureExtractor = (
 
 let localExtractorPromise: Promise<FeatureExtractor> | null = null;
 
-function validateEmbeddingVectors(vectors: number[][], expectedCount: number): number[][] {
+export function validateEmbeddingVectors(vectors: number[][], expectedCount: number): number[][] {
   if (vectors.length !== expectedCount) {
     throw new Error(
       `Embedding count mismatch: expected ${expectedCount}, received ${vectors.length}.`

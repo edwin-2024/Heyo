@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { attachDatabasePool, upgradeWebSocket } from "@neon/functions";
 import { Pool, Client } from "pg";
+import { verifyRealtimeToken } from "@/server/realtime-token";
 
 interface RealtimeSocket {
   readyState: number;
@@ -188,13 +189,21 @@ if (typeof setInterval !== "undefined") {
   }
 }
 
+function safeDecodeURIComponent(value: string): string | null {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return null;
+  }
+}
+
 function parseRoomId(urlStr: string): string | null {
   const url = new URL(urlStr);
   const path = url.pathname;
   const partyMatch = path.match(/^\/party\/([^/]+)/);
-  if (partyMatch) return decodeURIComponent(partyMatch[1]);
+  if (partyMatch) return safeDecodeURIComponent(partyMatch[1]);
   const partiesMatch = path.match(/^\/parties\/[^/]+\/([^/]+)/);
-  if (partiesMatch) return decodeURIComponent(partiesMatch[1]);
+  if (partiesMatch) return safeDecodeURIComponent(partiesMatch[1]);
   return null;
 }
 
@@ -311,6 +320,23 @@ export default {
         status: 200,
         headers: { "Content-Type": "application/json", ...corsHeaders },
       });
+    }
+
+    if (roomId.startsWith("inbox_")) {
+      const expectedSecret = process.env.PARTYKIT_ADMIN_SECRET;
+      const token = url.searchParams.get("token");
+      if (
+        !expectedSecret ||
+        !(await verifyRealtimeToken({ roomId, token, secret: expectedSecret }))
+      ) {
+        if (!expectedSecret && !warnedMissingSecret) {
+          warnedMissingSecret = true;
+          console.warn(
+            "[realtime] PARTYKIT_ADMIN_SECRET is not set; rejecting inbox WebSocket upgrades."
+          );
+        }
+        return new Response("Unauthorized", { status: 401, headers: corsHeaders });
+      }
     }
 
     const { socket, response } = upgradeWebSocket(req) as {

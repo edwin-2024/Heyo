@@ -1,8 +1,17 @@
+import { after } from "next/server";
 import { z } from "zod";
+import { ORPCError } from "@orpc/server";
+import type { Prisma } from "@prisma/client";
 import { pub } from "@/server/orpc";
 import { prisma } from "@/server/db";
 import { broadcastToPartyKit } from "@/server/party";
-import { auth } from "@/lib/auth/server";
+import {
+  assertWorkspaceOwnerRecord,
+  canAccessWorkspace,
+  getSessionUserId,
+  requireWorkspaceOwner,
+  safeEqual,
+} from "@/server/auth-helpers";
 import { processVisitorMessageAI } from "@/server/services/ai";
 
 const ConversationStatusEnum = z.enum([
@@ -12,65 +21,151 @@ const ConversationStatusEnum = z.enum([
   "RESOLVED",
 ]);
 
-type AuthSession = {
-  user?: { id?: string; name?: string; email?: string };
-  data?: { user?: { id?: string; name?: string; email?: string } };
-} | null;
+function deriveEffectiveConversationId(workspaceId: string, conversationId: string): string {
+  const prefix = `conv_${workspaceId}_`;
+  return conversationId.startsWith(prefix) ? conversationId : `${prefix}${conversationId}`;
+}
+
+function deriveVisitorToken(
+  workspaceId: string,
+  conversationId: string,
+  explicitToken?: string
+): string {
+  if (explicitToken) {
+    return explicitToken;
+  }
+  const prefix = `conv_${workspaceId}_`;
+  if (conversationId.startsWith(prefix)) {
+    const suffix = conversationId.slice(prefix.length);
+    if (suffix) {
+      return suffix;
+    }
+  }
+  return conversationId;
+}
+
+async function authorizeConversationVisitorOrOwner({
+  workspaceId,
+  conversationId,
+  conversationVisitorToken,
+  providedVisitorToken,
+}: {
+  workspaceId: string;
+  conversationId: string;
+  conversationVisitorToken: string;
+  providedVisitorToken?: string;
+}): Promise<void> {
+  const [workspace, userId] = await Promise.all([
+    prisma.workspace.findUnique({
+      where: { id: workspaceId },
+      select: { ownerUserId: true },
+    }),
+    getSessionUserId(),
+  ]);
+
+  if (workspace && canAccessWorkspace(workspace.ownerUserId, userId)) {
+    return;
+  }
+
+  if (providedVisitorToken) {
+    if (safeEqual(conversationVisitorToken, providedVisitorToken)) {
+      return;
+    }
+    throw new ORPCError("FORBIDDEN", { message: "Forbidden: Invalid visitor token" });
+  }
+
+  const capabilityId = `conv_${workspaceId}_${conversationVisitorToken}`;
+  if (safeEqual(conversationId, capabilityId)) {
+    return;
+  }
+
+  throw new ORPCError("FORBIDDEN", { message: "Forbidden: Access denied" });
+}
 
 export const conversationRouter = {
   sendMessage: pub
     .input(
       z.object({
-        workspaceId: z.string(),
-        conversationId: z.string(),
-        visitorToken: z.string().optional(),
+        workspaceId: z.string().min(1),
+        conversationId: z.string().min(1),
+        visitorToken: z.string().min(1).optional(),
         sender: z.enum(["visitor", "bot", "operator", "system"]),
-        text: z.string().min(1),
+        text: z.string().min(1).max(10000),
         metadata: z.record(z.string(), z.unknown()).optional(),
       })
     )
     .handler(async ({ input }) => {
       const { workspaceId, conversationId, visitorToken, sender, text, metadata } = input;
-      const vToken = visitorToken || conversationId;
-      // Derive workspace-scoped deterministic conversation ID
-      const effectiveConvId = conversationId.startsWith(`conv_${workspaceId}_`)
-        ? conversationId
-        : `conv_${workspaceId}_${vToken}`;
+      const vToken = deriveVisitorToken(workspaceId, conversationId, visitorToken);
+      const effectiveConvId = deriveEffectiveConversationId(workspaceId, conversationId);
 
-      // 1. Ensure workspace exists via upsert (race-safe)
-      await prisma.workspace.upsert({
+      // 1. Verify workspace exists and prefetch widget settings (never auto-create workspaces).
+      const workspace = await prisma.workspace.findUnique({
         where: { id: workspaceId },
-        update: {},
-        create: {
-          id: workspaceId,
-          name: "Support Workspace",
-          ownerUserId: "system-auto",
+        select: {
+          id: true,
+          ownerUserId: true,
           widgetSettings: {
-            create: {},
+            select: {
+              brandTitle: true,
+              handoffThreshold: true,
+            },
           },
         },
       });
 
-      // 2. Ensure conversation exists via upsert (race-safe)
-      const initialStatus = sender === "operator" ? "OPERATOR_ANSWERED" : "AI_ANSWERING";
-      const conversation = await prisma.conversation.upsert({
-        where: { id: effectiveConvId },
-        update: {},
-        create: {
-          id: effectiveConvId,
-          workspaceId,
-          visitorId: vToken,
-          visitorToken: vToken,
-          status: initialStatus,
-        },
-      });
-
-      // Strict tenant boundary verification
-      if (conversation.workspaceId !== workspaceId) {
-        throw new Error("Forbidden: Cross-workspace conversation collision");
+      if (!workspace) {
+        throw new ORPCError("NOT_FOUND", { message: "Workspace not found" });
       }
 
-      // 3. Determine status transition
+      // 2. Non-visitor senders must be authenticated workspace owners.
+      if (sender !== "visitor") {
+        await assertWorkspaceOwnerRecord(workspace);
+      }
+
+      // 3. Look up or race-safely create the conversation.
+      let conversation = await prisma.conversation.findUnique({
+        where: { id: effectiveConvId },
+      });
+
+      if (conversation) {
+        if (conversation.workspaceId !== workspaceId) {
+          throw new ORPCError("FORBIDDEN", {
+            message: "Forbidden: Cross-workspace conversation collision",
+          });
+        }
+        if (sender === "visitor" && !safeEqual(conversation.visitorToken, vToken)) {
+          throw new ORPCError("FORBIDDEN", {
+            message: "Forbidden: Visitor token does not match conversation",
+          });
+        }
+      } else {
+        const initialStatus = sender === "operator" ? "OPERATOR_ANSWERED" : "AI_ANSWERING";
+        conversation = await prisma.conversation.upsert({
+          where: { id: effectiveConvId },
+          update: {},
+          create: {
+            id: effectiveConvId,
+            workspaceId,
+            visitorId: vToken,
+            visitorToken: vToken,
+            status: initialStatus,
+          },
+        });
+
+        if (conversation.workspaceId !== workspaceId) {
+          throw new ORPCError("FORBIDDEN", {
+            message: "Forbidden: Cross-workspace conversation collision",
+          });
+        }
+        if (sender === "visitor" && !safeEqual(conversation.visitorToken, vToken)) {
+          throw new ORPCError("FORBIDDEN", {
+            message: "Forbidden: Visitor token does not match conversation",
+          });
+        }
+      }
+
+      // 4. Determine status transition.
       let statusUpdate: "OPERATOR_ANSWERED" | "AI_ANSWERING" | undefined;
       if (sender === "operator") {
         statusUpdate = "OPERATOR_ANSWERED";
@@ -78,14 +173,14 @@ export const conversationRouter = {
         statusUpdate = "AI_ANSWERING";
       }
 
-      // 4. Atomically persist message and update conversation inside a transaction
+      // 5. Atomically persist message and update conversation before broadcasting (Invariant #2).
       const [message, updatedConv] = await prisma.$transaction([
         prisma.message.create({
           data: {
             conversationId: effectiveConvId,
             sender,
             text,
-            metadata: metadata ? JSON.parse(JSON.stringify(metadata)) : undefined,
+            metadata: metadata ? (metadata as Prisma.InputJsonValue) : undefined,
           },
         }),
         prisma.conversation.update({
@@ -98,7 +193,7 @@ export const conversationRouter = {
       ]);
       const nextStatus = updatedConv.status;
 
-      // 4. Server-first broadcast to PartyKit Edge room
+      // 6. Broadcast to room and operator inbox concurrently.
       const chatRoomId = `room_${workspaceId}_${effectiveConvId}`;
       const inboxRoomId = `inbox_${workspaceId}`;
 
@@ -111,30 +206,42 @@ export const conversationRouter = {
         metadata: message.metadata,
       };
 
-      await broadcastToPartyKit(chatRoomId, {
-        type: "message",
-        payload: broadcastPayload,
-      });
+      await Promise.all([
+        broadcastToPartyKit(chatRoomId, {
+          type: "message",
+          payload: broadcastPayload,
+        }),
+        broadcastToPartyKit(inboxRoomId, {
+          type: "conversation:updated",
+          payload: {
+            conversationId: effectiveConvId,
+            status: nextStatus,
+            lastMessage: broadcastPayload,
+          },
+        }),
+      ]);
 
-      // Broadcast update to operator inbox
-      await broadcastToPartyKit(inboxRoomId, {
-        type: "conversation:updated",
-        payload: {
-          conversationId: effectiveConvId,
-          status: nextStatus,
-          lastMessage: broadcastPayload,
-        },
-      });
-
-      // Trigger guardrailed RAG AI pipeline in background if conversation is in AI_ANSWERING mode
+      // 7. Run guardrailed RAG AI pipeline after response completes.
       if (sender === "visitor" && nextStatus === "AI_ANSWERING") {
-        processVisitorMessageAI({
-          workspaceId,
-          conversationId: effectiveConvId,
-          messageText: text,
-        }).catch((err) => {
-          console.error("[AI] Error processing visitor message:", err);
-        });
+        const runAI = () =>
+          processVisitorMessageAI({
+            workspaceId,
+            conversationId: effectiveConvId,
+            messageText: text,
+            prefetched: {
+              conversationStatus: nextStatus,
+              brandTitle: workspace.widgetSettings?.brandTitle ?? "Heyo Support",
+              handoffThreshold: workspace.widgetSettings?.handoffThreshold ?? 0.55,
+            },
+          }).catch((err) => {
+            console.error("[AI] Error processing visitor message:", err);
+          });
+
+        try {
+          after(runAI);
+        } catch {
+          void runAI();
+        }
       }
 
       return broadcastPayload;
@@ -143,28 +250,28 @@ export const conversationRouter = {
   getConversation: pub
     .input(
       z.object({
-        workspaceId: z.string(),
-        conversationId: z.string(),
+        workspaceId: z.string().min(1),
+        conversationId: z.string().min(1),
+        visitorToken: z.string().min(1).optional(),
+        limit: z.number().int().min(1).max(500).optional(),
       })
     )
     .handler(async ({ input }) => {
-      // Derive workspace-scoped ID if raw visitor token was passed
-      const effectiveConvId = input.conversationId.startsWith(`conv_${input.workspaceId}_`)
-        ? input.conversationId
-        : `conv_${input.workspaceId}_${input.conversationId}`;
+      const effectiveConvId = deriveEffectiveConversationId(
+        input.workspaceId,
+        input.conversationId
+      );
+      const limit = input.limit ?? 200;
 
-      // Query with strict tenant boundary enforcement
       const conversation = await prisma.conversation.findFirst({
         where: {
           workspaceId: input.workspaceId,
-          OR: [
-            { id: input.conversationId },
-            { id: effectiveConvId },
-          ],
+          OR: [{ id: input.conversationId }, { id: effectiveConvId }],
         },
         include: {
           messages: {
-            orderBy: { createdAt: "asc" },
+            orderBy: { createdAt: "desc" },
+            take: limit,
           },
         },
       });
@@ -173,9 +280,24 @@ export const conversationRouter = {
         return null;
       }
 
+      await authorizeConversationVisitorOrOwner({
+        workspaceId: input.workspaceId,
+        conversationId: input.conversationId,
+        conversationVisitorToken: conversation.visitorToken,
+        providedVisitorToken: input.visitorToken,
+      });
+
+      // Return chronological order without exposing raw visitorToken.
+      const chronologicalMessages = [...conversation.messages].reverse();
+
       return {
-        ...conversation,
-        messages: conversation.messages.map((m) => ({
+        id: conversation.id,
+        workspaceId: conversation.workspaceId,
+        visitorId: conversation.visitorId,
+        status: conversation.status,
+        createdAt: conversation.createdAt.toISOString(),
+        updatedAt: conversation.updatedAt.toISOString(),
+        messages: chronologicalMessages.map((m) => ({
           id: m.id,
           conversationId: m.conversationId,
           sender: m.sender,
@@ -189,38 +311,34 @@ export const conversationRouter = {
   listConversations: pub
     .input(
       z.object({
-        workspaceId: z.string(),
+        workspaceId: z.string().min(1),
+        limit: z.number().int().min(1).max(200).optional(),
       })
     )
     .handler(async ({ input }) => {
-      const session = (await auth.getSession()) as AuthSession;
-      const userId = session?.user?.id || session?.data?.user?.id;
-
-      if (!userId && process.env.NODE_ENV === "production") {
-        throw new Error("Unauthorized");
-      }
-
-      if (userId) {
-        const workspace = await prisma.workspace.findUnique({
-          where: { id: input.workspaceId },
-        });
-        if (
-          workspace &&
-          workspace.ownerUserId !== userId &&
-          workspace.ownerUserId !== "demo-operator-1" &&
-          workspace.ownerUserId !== "system-auto"
-        ) {
-          throw new Error("Forbidden: You do not have access to this workspace");
-        }
-      }
+      await requireWorkspaceOwner(input.workspaceId);
 
       const conversations = await prisma.conversation.findMany({
         where: { workspaceId: input.workspaceId },
         orderBy: { updatedAt: "desc" },
-        include: {
+        take: input.limit ?? 100,
+        select: {
+          id: true,
+          workspaceId: true,
+          visitorId: true,
+          status: true,
+          createdAt: true,
+          updatedAt: true,
           messages: {
             orderBy: { createdAt: "desc" },
             take: 1,
+            select: {
+              id: true,
+              sender: true,
+              text: true,
+              createdAt: true,
+              metadata: true,
+            },
           },
         },
       });
@@ -229,7 +347,6 @@ export const conversationRouter = {
         id: conv.id,
         workspaceId: conv.workspaceId,
         visitorId: conv.visitorId,
-        visitorToken: conv.visitorToken,
         status: conv.status,
         createdAt: conv.createdAt.toISOString(),
         updatedAt: conv.updatedAt.toISOString(),
@@ -245,52 +362,120 @@ export const conversationRouter = {
       }));
     }),
 
+  getCounts: pub
+    .input(
+      z.object({
+        workspaceId: z.string().min(1),
+      })
+    )
+    .handler(async ({ input }) => {
+      await requireWorkspaceOwner(input.workspaceId);
+
+      const groups = await prisma.conversation.groupBy({
+        by: ["status"],
+        where: { workspaceId: input.workspaceId },
+        _count: { _all: true },
+      });
+
+      let ai = 0;
+      let waiting = 0;
+      let operator = 0;
+      let resolved = 0;
+
+      for (const group of groups) {
+        const count = group._count._all;
+        if (group.status === "AI_ANSWERING") ai = count;
+        else if (group.status === "WAITING_HUMAN") waiting = count;
+        else if (group.status === "OPERATOR_ANSWERED") operator = count;
+        else if (group.status === "RESOLVED") resolved = count;
+      }
+
+      const total = ai + waiting + operator + resolved;
+      const active = ai + waiting + operator;
+      const deflectionRate =
+        total > 0 ? Math.round(((total - waiting - operator) / total) * 1000) / 10 : 0;
+
+      return {
+        total,
+        active,
+        ai,
+        waiting,
+        operator,
+        resolved,
+        deflectionRate,
+      };
+    }),
+
   updateStatus: pub
     .input(
       z.object({
-        workspaceId: z.string(),
-        conversationId: z.string(),
+        workspaceId: z.string().min(1),
+        conversationId: z.string().min(1),
         status: ConversationStatusEnum,
       })
     )
     .handler(async ({ input }) => {
-      const session = (await auth.getSession()) as AuthSession;
-      const userId = session?.user?.id || session?.data?.user?.id;
+      await requireWorkspaceOwner(input.workspaceId);
 
-      if (!userId && process.env.NODE_ENV === "production") {
-        throw new Error("Unauthorized");
+      const existing = await prisma.conversation.findUnique({
+        where: { id: input.conversationId },
+        select: { id: true, workspaceId: true },
+      });
+
+      if (!existing) {
+        throw new ORPCError("NOT_FOUND", { message: "Conversation not found" });
+      }
+
+      if (existing.workspaceId !== input.workspaceId) {
+        throw new ORPCError("FORBIDDEN", {
+          message: "Forbidden: Conversation does not belong to this workspace",
+        });
       }
 
       const updated = await prisma.conversation.update({
-        where: { id: input.conversationId },
+        where: { id: existing.id },
         data: { status: input.status, updatedAt: new Date() },
+        select: {
+          id: true,
+          workspaceId: true,
+          visitorId: true,
+          status: true,
+          createdAt: true,
+          updatedAt: true,
+        },
       });
 
-      // Broadcast status change to both room and inbox
-      await broadcastToPartyKit(`room_${input.workspaceId}_${input.conversationId}`, {
-        type: "status:changed",
-        payload: { status: input.status },
-      });
+      await Promise.all([
+        broadcastToPartyKit(`room_${input.workspaceId}_${existing.id}`, {
+          type: "status:changed",
+          payload: { status: input.status },
+        }),
+        broadcastToPartyKit(`inbox_${input.workspaceId}`, {
+          type: "conversation:status_changed",
+          payload: { conversationId: existing.id, status: input.status },
+        }),
+      ]);
 
-      await broadcastToPartyKit(`inbox_${input.workspaceId}`, {
-        type: "conversation:status_changed",
-        payload: { conversationId: input.conversationId, status: input.status },
-      });
-
-      return updated;
+      return {
+        ...updated,
+        createdAt: updated.createdAt.toISOString(),
+        updatedAt: updated.updatedAt.toISOString(),
+      };
     }),
 
   requestHumanEscalation: pub
     .input(
       z.object({
-        workspaceId: z.string(),
-        conversationId: z.string(),
+        workspaceId: z.string().min(1),
+        conversationId: z.string().min(1),
+        visitorToken: z.string().min(1).optional(),
       })
     )
     .handler(async ({ input }) => {
-      const effectiveConvId = input.conversationId.startsWith(`conv_${input.workspaceId}_`)
-        ? input.conversationId
-        : `conv_${input.workspaceId}_${input.conversationId}`;
+      const effectiveConvId = deriveEffectiveConversationId(
+        input.workspaceId,
+        input.conversationId
+      );
 
       const conversation = await prisma.conversation.findFirst({
         where: {
@@ -300,21 +485,29 @@ export const conversationRouter = {
       });
 
       if (!conversation) {
-        throw new Error("Conversation not found");
+        throw new ORPCError("NOT_FOUND", { message: "Conversation not found" });
       }
 
-      const updated = await prisma.conversation.update({
-        where: { id: conversation.id },
-        data: { status: "WAITING_HUMAN", updatedAt: new Date() },
+      await authorizeConversationVisitorOrOwner({
+        workspaceId: input.workspaceId,
+        conversationId: input.conversationId,
+        conversationVisitorToken: conversation.visitorToken,
+        providedVisitorToken: input.visitorToken,
       });
 
-      const message = await prisma.message.create({
-        data: {
-          conversationId: conversation.id,
-          sender: "system",
-          text: "Visitor requested to speak with a human operator.",
-        },
-      });
+      const [, message] = await prisma.$transaction([
+        prisma.conversation.update({
+          where: { id: conversation.id },
+          data: { status: "WAITING_HUMAN", updatedAt: new Date() },
+        }),
+        prisma.message.create({
+          data: {
+            conversationId: conversation.id,
+            sender: "system",
+            text: "Visitor requested to speak with a human operator.",
+          },
+        }),
+      ]);
 
       const messagePayload = {
         id: message.id,
@@ -324,21 +517,21 @@ export const conversationRouter = {
         createdAt: message.createdAt.toISOString(),
       };
 
-      await broadcastToPartyKit(`room_${input.workspaceId}_${conversation.id}`, {
-        type: "status:changed",
-        payload: { status: "WAITING_HUMAN" },
-      });
+      await Promise.all([
+        broadcastToPartyKit(`room_${input.workspaceId}_${conversation.id}`, {
+          type: "status:changed",
+          payload: { status: "WAITING_HUMAN" },
+        }),
+        broadcastToPartyKit(`room_${input.workspaceId}_${conversation.id}`, {
+          type: "message",
+          payload: messagePayload,
+        }),
+        broadcastToPartyKit(`inbox_${input.workspaceId}`, {
+          type: "conversation:status_changed",
+          payload: { conversationId: conversation.id, status: "WAITING_HUMAN" },
+        }),
+      ]);
 
-      await broadcastToPartyKit(`room_${input.workspaceId}_${conversation.id}`, {
-        type: "message",
-        payload: messagePayload,
-      });
-
-      await broadcastToPartyKit(`inbox_${input.workspaceId}`, {
-        type: "conversation:status_changed",
-        payload: { conversationId: conversation.id, status: "WAITING_HUMAN" },
-      });
-
-      return { success: true, status: "WAITING_HUMAN", message: messagePayload };
+      return { success: true, status: "WAITING_HUMAN" as const, message: messagePayload };
     }),
 };

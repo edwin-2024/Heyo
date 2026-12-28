@@ -1,3 +1,4 @@
+import path from "node:path";
 import {
   S3Client,
   PutObjectCommand,
@@ -6,20 +7,51 @@ import {
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
+const S3_ENDPOINT = (
+  process.env.AWS_ENDPOINT_URL_S3 ||
+  process.env.NEXT_PUBLIC_AWS_ENDPOINT_URL_S3 ||
+  ""
+).replace(/\/+$/, "");
+
+const isBuildPhase = process.env.NEXT_PHASE === "phase-production-build";
+
+if (
+  !S3_ENDPOINT &&
+  process.env.NODE_ENV === "production" &&
+  !isBuildPhase
+) {
+  console.warn("[Storage] AWS_ENDPOINT_URL_S3 is not configured.");
+}
+
 export const s3 = new S3Client({
-  endpoint: process.env.AWS_ENDPOINT_URL_S3 || "https://br-floral-cell-b32col0z.storage.c-4.ap-southeast-1.aws.neon.tech",
+  endpoint: S3_ENDPOINT || undefined,
   region: process.env.AWS_REGION || "ap-southeast-1",
   forcePathStyle: true,
   credentials: {
-    accessKeyId: process.env.AWS_ACCESS_KEY_ID || "nak_placeholder",
-    secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY || "nsk_placeholder",
+    accessKeyId: process.env.AWS_ACCESS_KEY_ID || "",
+    secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY || "",
   },
   requestChecksumCalculation: "WHEN_REQUIRED",
   responseChecksumValidation: "WHEN_REQUIRED",
 });
 
-const ALLOWED_CONTENT_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
-const MAX_FILE_SIZE = 2 * 1024 * 1024; // 2MB
+function assertStorageConfigured(): string {
+  if (!S3_ENDPOINT) {
+    throw new Error("Object storage endpoint is not configured (AWS_ENDPOINT_URL_S3).");
+  }
+  if (!process.env.AWS_ACCESS_KEY_ID || !process.env.AWS_SECRET_ACCESS_KEY) {
+    throw new Error("Object storage credentials are not configured.");
+  }
+  return S3_ENDPOINT;
+}
+
+const AVATAR_EXTENSION_MAP: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/webp": "webp",
+  "image/gif": "gif",
+};
+const MAX_AVATAR_FILE_SIZE = 2 * 1024 * 1024; // 2MB
 
 export async function getPresignedAvatarUploadUrl({
   workspaceId,
@@ -30,16 +62,20 @@ export async function getPresignedAvatarUploadUrl({
   contentType: string;
   fileSize: number;
 }) {
-  if (!ALLOWED_CONTENT_TYPES.includes(contentType)) {
-    throw new Error(`Invalid content type. Allowed types are: ${ALLOWED_CONTENT_TYPES.join(", ")}`);
+  const endpoint = assertStorageConfigured();
+  const extension = AVATAR_EXTENSION_MAP[contentType];
+  if (!extension) {
+    throw new Error(
+      `Invalid content type. Allowed types are: ${Object.keys(AVATAR_EXTENSION_MAP).join(", ")}`
+    );
   }
 
-  if (fileSize > MAX_FILE_SIZE) {
-    throw new Error(`File size exceeds 2MB limit.`);
+  if (!Number.isFinite(fileSize) || fileSize <= 0 || fileSize > MAX_AVATAR_FILE_SIZE) {
+    throw new Error("File size must be between 1 byte and 2MB.");
   }
 
-  const extension = contentType.split("/")[1];
-  const objectKey = `avatars/${workspaceId}/${Date.now()}-${crypto.randomUUID()}.${extension}`;
+  const safeWorkspaceId = workspaceId.replace(/[^a-zA-Z0-9._-]/g, "_");
+  const objectKey = `avatars/${safeWorkspaceId}/${Date.now()}-${crypto.randomUUID()}.${extension}`;
   const bucketName = "user-profile-images";
 
   const putCommand = new PutObjectCommand({
@@ -50,7 +86,7 @@ export async function getPresignedAvatarUploadUrl({
   });
 
   const uploadUrl = await getSignedUrl(s3, putCommand, { expiresIn: 300 });
-  const publicUrl = `${process.env.AWS_ENDPOINT_URL_S3}/${bucketName}/${objectKey}`;
+  const publicUrl = `${endpoint}/${bucketName}/${objectKey}`;
 
   return { uploadUrl, publicUrl, objectKey };
 }
@@ -64,6 +100,12 @@ const ALLOWED_DOCUMENT_CONTENT_TYPES = [
 ];
 const MAX_DOCUMENT_FILE_SIZE = 10 * 1024 * 1024; // 10MB
 
+export function sanitizeStorageFileName(fileName: string): string {
+  const baseName = path.basename(fileName);
+  const sanitized = baseName.replace(/[^a-zA-Z0-9._-]/g, "_").replace(/^\.+/, "");
+  return sanitized || "document";
+}
+
 export async function getPresignedDocumentUploadUrl({
   workspaceId,
   fileName,
@@ -75,21 +117,26 @@ export async function getPresignedDocumentUploadUrl({
   contentType: string;
   fileSize: number;
 }) {
-  const ext = fileName.toLowerCase().slice(fileName.lastIndexOf("."));
+  assertStorageConfigured();
+
+  const safeFileName = sanitizeStorageFileName(fileName);
+  const lastDot = safeFileName.lastIndexOf(".");
+  const ext = lastDot >= 0 ? safeFileName.slice(lastDot).toLowerCase() : "";
   const isExtAllowed = ALLOWED_DOCUMENT_EXTENSIONS.includes(ext);
   const isTypeAllowed = ALLOWED_DOCUMENT_CONTENT_TYPES.includes(contentType);
 
-  if (!isExtAllowed && !isTypeAllowed) {
+  if (!isExtAllowed || !isTypeAllowed) {
     throw new Error(
       `Invalid document type. Allowed extensions: ${ALLOWED_DOCUMENT_EXTENSIONS.join(", ")}`
     );
   }
 
-  if (fileSize > MAX_DOCUMENT_FILE_SIZE) {
-    throw new Error("File size exceeds 10MB limit.");
+  if (!Number.isFinite(fileSize) || fileSize <= 0 || fileSize > MAX_DOCUMENT_FILE_SIZE) {
+    throw new Error("File size must be between 1 byte and 10MB.");
   }
 
-  const objectKey = `documents/${workspaceId}/${Date.now()}-${crypto.randomUUID()}-${fileName}`;
+  const safeWorkspaceId = workspaceId.replace(/[^a-zA-Z0-9._-]/g, "_");
+  const objectKey = `documents/${safeWorkspaceId}/${Date.now()}-${crypto.randomUUID()}-${safeFileName}`;
   const bucketName = "uploads";
 
   const putCommand = new PutObjectCommand({
@@ -105,6 +152,8 @@ export async function getPresignedDocumentUploadUrl({
 }
 
 export async function getDocumentBuffer(objectKey: string): Promise<Buffer> {
+  assertStorageConfigured();
+
   const getCommand = new GetObjectCommand({
     Bucket: "uploads",
     Key: objectKey,
@@ -120,6 +169,8 @@ export async function getDocumentBuffer(objectKey: string): Promise<Buffer> {
 }
 
 export async function deleteDocumentObject(objectKey: string): Promise<void> {
+  assertStorageConfigured();
+
   const deleteCommand = new DeleteObjectCommand({
     Bucket: "uploads",
     Key: objectKey,

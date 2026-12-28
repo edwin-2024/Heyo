@@ -16,6 +16,16 @@ import type {
   DashboardWorkspace,
 } from "@/app/dashboard/_lib/get-workspace";
 
+const PARTYKIT_HOST = process.env.NEXT_PUBLIC_PARTYKIT_HOST || "127.0.0.1:1999";
+const TOKEN_RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 30_000] as const;
+const TOKEN_REFRESH_LEAD_MS = 60_000;
+const MIN_TOKEN_REFRESH_DELAY_MS = 15_000;
+
+interface RealtimeTokenTicket {
+  token: string;
+  expiresAt: number;
+}
+
 export interface InboxSocketEvent {
   type: string;
   payload?: {
@@ -52,33 +62,63 @@ interface DashboardContextValue {
 
 const DashboardContext = createContext<DashboardContextValue | null>(null);
 
-interface InboxSocketBridgeProps {
+export interface InboxSocketBridgeProps {
   workspaceId: string;
   onEvent: (event: InboxSocketEvent) => void;
-  onConnectionChange: (connected: boolean) => void;
+  onConnectionChange?: (connected: boolean) => void;
 }
 
-/**
- * Conditionally mounts ONLY when workspaceId is non-empty so no placeholder socket is ever opened.
- */
-function InboxSocketBridge({
+interface AuthenticatedInboxSocketProps {
+  workspaceId: string;
+  token: string;
+  expiresAtRef: React.MutableRefObject<number>;
+  onNeedTokenRefresh: () => void;
+  onEvent: (event: InboxSocketEvent) => void;
+  onConnectionChange?: (connected: boolean) => void;
+}
+
+function AuthenticatedInboxSocket({
   workspaceId,
+  token,
+  expiresAtRef,
+  onNeedTokenRefresh,
   onEvent,
   onConnectionChange,
-}: InboxSocketBridgeProps) {
+}: AuthenticatedInboxSocketProps) {
+  const tokenRef = useRef(token);
+  tokenRef.current = token;
+
   const onEventRef = useRef(onEvent);
-  const onConnectionChangeRef = useRef(onConnectionChange);
   onEventRef.current = onEvent;
+
+  const onConnectionChangeRef = useRef(onConnectionChange);
   onConnectionChangeRef.current = onConnectionChange;
 
+  const onNeedTokenRefreshRef = useRef(onNeedTokenRefresh);
+  onNeedTokenRefreshRef.current = onNeedTokenRefresh;
+
+  // Stable query function keeps the open socket intact on token refresh and
+  // supplies the latest signed ticket on any subsequent reconnect.
+  const query = useCallback(() => ({ token: tokenRef.current }), []);
+
+  useEffect(() => {
+    return () => {
+      onConnectionChangeRef.current?.(false);
+    };
+  }, []);
+
   usePartySocket({
-    host: process.env.NEXT_PUBLIC_PARTYKIT_HOST || "127.0.0.1:1999",
+    host: PARTYKIT_HOST,
     room: `inbox_${workspaceId}`,
+    query,
     onOpen() {
-      onConnectionChangeRef.current(true);
+      onConnectionChangeRef.current?.(true);
     },
     onClose() {
-      onConnectionChangeRef.current(false);
+      onConnectionChangeRef.current?.(false);
+      if (Date.now() >= expiresAtRef.current - TOKEN_REFRESH_LEAD_MS) {
+        onNeedTokenRefreshRef.current();
+      }
     },
     onMessage(event) {
       try {
@@ -93,6 +133,145 @@ function InboxSocketBridge({
   });
 
   return null;
+}
+
+/**
+ * Fetches a signed WebSocket ticket for `inbox_${workspaceId}` before opening the socket,
+ * refreshes proactively before expiry, and retries failures with bounded backoff.
+ */
+export function InboxSocketBridge({
+  workspaceId,
+  onEvent,
+  onConnectionChange,
+}: InboxSocketBridgeProps) {
+  const [tokenState, setTokenState] = useState<RealtimeTokenTicket | null>(null);
+  const expiresAtRef = useRef<number>(0);
+  const retryAttemptRef = useRef<number>(0);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const inFlightRef = useRef<boolean>(false);
+  const generationRef = useRef<number>(0);
+
+  const clearScheduledTimer = useCallback(() => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  const fetchToken = useCallback(
+    async (targetWorkspaceId: string, expectedGen: number) => {
+      if (
+        !targetWorkspaceId ||
+        inFlightRef.current ||
+        generationRef.current !== expectedGen
+      ) {
+        return;
+      }
+
+      inFlightRef.current = true;
+      clearScheduledTimer();
+
+      try {
+        const ticket: RealtimeTokenTicket =
+          await orpc.workspace.getRealtimeToken({
+            workspaceId: targetWorkspaceId,
+          });
+
+        if (generationRef.current !== expectedGen) {
+          return;
+        }
+
+        if (
+          !ticket ||
+          typeof ticket.token !== "string" ||
+          !ticket.token ||
+          typeof ticket.expiresAt !== "number" ||
+          !Number.isFinite(ticket.expiresAt)
+        ) {
+          throw new Error("Invalid realtime token ticket");
+        }
+
+        retryAttemptRef.current = 0;
+        expiresAtRef.current = ticket.expiresAt;
+        setTokenState(ticket);
+
+        const refreshDelayMs = Math.max(
+          MIN_TOKEN_REFRESH_DELAY_MS,
+          ticket.expiresAt - Date.now() - TOKEN_REFRESH_LEAD_MS
+        );
+        clearScheduledTimer();
+        timerRef.current = setTimeout(() => {
+          timerRef.current = null;
+          void fetchToken(targetWorkspaceId, expectedGen);
+        }, refreshDelayMs);
+      } catch {
+        if (generationRef.current !== expectedGen) {
+          return;
+        }
+
+        const attempt = retryAttemptRef.current;
+        const backoffMs =
+          TOKEN_RETRY_DELAYS_MS[
+            Math.min(attempt, TOKEN_RETRY_DELAYS_MS.length - 1)
+          ] ?? 30_000;
+        retryAttemptRef.current = Math.min(
+          attempt + 1,
+          TOKEN_RETRY_DELAYS_MS.length - 1
+        );
+
+        clearScheduledTimer();
+        timerRef.current = setTimeout(() => {
+          timerRef.current = null;
+          void fetchToken(targetWorkspaceId, expectedGen);
+        }, backoffMs);
+      } finally {
+        if (generationRef.current === expectedGen) {
+          inFlightRef.current = false;
+        }
+      }
+    },
+    [clearScheduledTimer]
+  );
+
+  useEffect(() => {
+    const gen = ++generationRef.current;
+    inFlightRef.current = false;
+    retryAttemptRef.current = 0;
+    expiresAtRef.current = 0;
+    clearScheduledTimer();
+    setTokenState(null);
+
+    if (workspaceId) {
+      void fetchToken(workspaceId, gen);
+    }
+
+    return () => {
+      generationRef.current += 1;
+      inFlightRef.current = false;
+      clearScheduledTimer();
+    };
+  }, [workspaceId, fetchToken, clearScheduledTimer]);
+
+  const handleNeedTokenRefresh = useCallback(() => {
+    if (!workspaceId) return;
+    void fetchToken(workspaceId, generationRef.current);
+  }, [workspaceId, fetchToken]);
+
+  if (!workspaceId || !tokenState?.token) {
+    return null;
+  }
+
+  return (
+    <AuthenticatedInboxSocket
+      key={workspaceId}
+      workspaceId={workspaceId}
+      token={tokenState.token}
+      expiresAtRef={expiresAtRef}
+      onNeedTokenRefresh={handleNeedTokenRefresh}
+      onEvent={onEvent}
+      onConnectionChange={onConnectionChange}
+    />
+  );
 }
 
 interface DashboardProviderProps {
@@ -267,6 +446,7 @@ export function DashboardProvider({
     <DashboardContext.Provider value={value}>
       {workspace.id ? (
         <InboxSocketBridge
+          key={workspace.id}
           workspaceId={workspace.id}
           onEvent={handleInboxSocketEvent}
           onConnectionChange={setIsSocketConnected}

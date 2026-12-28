@@ -20,7 +20,11 @@ import {
   FilterTab,
   MessageMetadata,
 } from "./types";
-import { useDashboardOptional } from "@/components/dashboard/DashboardContext";
+import {
+  InboxSocketBridge,
+  type InboxSocketEvent,
+  useDashboardOptional,
+} from "@/components/dashboard/DashboardContext";
 import { orpc } from "@/lib/orpc";
 import { cn } from "@/lib/utils";
 
@@ -263,36 +267,6 @@ function dispatchStatusEvent(conversationId: string, status: string) {
 }
 
 /**
- * Conditional PartyKit socket bridge for `inbox_${workspaceId}`.
- * Only mounted once a real workspaceId exists (zero "dummy_inbox" sockets).
- */
-function InboxSocketBridge({
-  workspaceId,
-  onEvent,
-}: {
-  workspaceId: string;
-  onEvent: (event: InboxEvent) => void;
-}) {
-  const onEventRef = useRef(onEvent);
-  onEventRef.current = onEvent;
-
-  usePartySocket({
-    host: PARTYKIT_HOST,
-    room: `inbox_${workspaceId}`,
-    onMessage(event) {
-      try {
-        const parsed = JSON.parse(event.data) as InboxEvent;
-        onEventRef.current(parsed);
-      } catch {
-        // ignore malformed frame
-      }
-    },
-  });
-
-  return null;
-}
-
-/**
  * Conditional PartyKit socket bridge for `room_${workspaceId}_${conversationId}`.
  * Only mounted when a conversation is selected (zero "dummy_room" sockets).
  */
@@ -341,7 +315,6 @@ export function LiveInbox({
 }: LiveInboxProps) {
   const dashboard = useDashboardOptional();
   const subscribeInboxEvent = dashboard?.subscribeInboxEvent;
-  const hasDashboardSocket = Boolean(subscribeInboxEvent);
   const effectiveWorkspaceProp = workspaceIdProp || dashboard?.workspaceId;
   const [conversations, setConversations] = useState<ConversationItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -354,11 +327,22 @@ export function LiveInbox({
   const [pulsingIds, setPulsingIds] = useState<Record<string, boolean>>({});
   const [isDesktop, setIsDesktop] = useState(true);
 
+  const hasDashboardSocket = Boolean(
+    subscribeInboxEvent &&
+      dashboard?.workspaceId &&
+      dashboard.workspaceId === workspaceId
+  );
+
   const conversationsRef = useRef<ConversationItem[]>([]);
   conversationsRef.current = conversations;
 
   const selectedIdRef = useRef<string | null>(null);
   selectedIdRef.current = selectedId;
+
+  const mobileThreadWrapperRef = useRef<HTMLDivElement>(null);
+  const mobileInspectorDrawerRef = useRef<HTMLDivElement>(null);
+  const prevMobileInspectorOpenRef = useRef(false);
+  const prevWorkspacePropRef = useRef<string | undefined>(effectiveWorkspaceProp);
 
   const chatSocketRef = useRef<PartySocket | null>(null);
   const lastTypingSentRef = useRef<number>(0);
@@ -408,8 +392,23 @@ export function LiveInbox({
     };
   }, []);
 
-  // Sync workspaceId prop/context when passed from parent
+  // Sync workspaceId prop/context when passed from parent and clear stale cross-workspace state
   useEffect(() => {
+    const prevProp = prevWorkspacePropRef.current;
+    prevWorkspacePropRef.current = effectiveWorkspaceProp;
+
+    if (
+      prevProp &&
+      effectiveWorkspaceProp &&
+      prevProp !== effectiveWorkspaceProp
+    ) {
+      setSelectedId(null);
+      setVisitorTypingByConv({});
+      setPulsingIds({});
+      streamStateRef.current.clear();
+      lastReportedWaitingRef.current = null;
+    }
+
     if (effectiveWorkspaceProp && effectiveWorkspaceProp !== workspaceId) {
       setWorkspaceId(effectiveWorkspaceProp);
     }
@@ -544,6 +543,10 @@ export function LiveInbox({
         const mappedStatus = mapBackendStatus(status);
         const existing = conversationsRef.current.find((c) => c.id === conversationId);
 
+        if (lastMessage?.sender === "visitor") {
+          clearVisitorTyping(conversationId);
+        }
+
         if (mappedStatus === "WAITING_HUMAN" && (!existing || existing.status !== "WAITING_HUMAN")) {
           triggerWaitingPulse(conversationId);
         }
@@ -663,13 +666,11 @@ export function LiveInbox({
         );
       }
     },
-    [triggerWaitingPulse]
+    [clearVisitorTyping, triggerWaitingPulse]
   );
 
-  // Reuse DashboardProvider's single shared inbox_${workspaceId} socket when available
-  useEffect(() => {
-    if (!subscribeInboxEvent) return;
-    return subscribeInboxEvent((ev) => {
+  const forwardDashboardInboxEvent = useCallback(
+    (ev: InboxSocketEvent) => {
       const payload = ev.payload;
       const lm = payload?.lastMessage;
       const validLastMessage: RawMessagePayload | undefined =
@@ -703,8 +704,15 @@ export function LiveInbox({
             }
           : undefined,
       });
-    });
-  }, [subscribeInboxEvent, handleInboxEvent]);
+    },
+    [handleInboxEvent]
+  );
+
+  // Reuse DashboardProvider's single shared inbox_${workspaceId} socket when available
+  useEffect(() => {
+    if (!hasDashboardSocket || !subscribeInboxEvent) return;
+    return subscribeInboxEvent(forwardDashboardInboxEvent);
+  }, [hasDashboardSocket, subscribeInboxEvent, forwardDashboardInboxEvent]);
 
   // Handle active room_${workspaceId}_${conversationId} events (streaming, messages, status, typing)
   const handleChatEvent = useCallback(
@@ -1209,14 +1217,13 @@ export function LiveInbox({
         })
       );
 
-      dispatchStatusEvent(conversationId, backendStatus);
-
       try {
         await orpc.conversation.updateStatus({
           workspaceId,
           conversationId,
           status: backendStatus,
         });
+        dispatchStatusEvent(conversationId, backendStatus);
       } catch (err) {
         console.error(errorMessage, err);
         toast.error(errorMessage);
@@ -1230,7 +1237,6 @@ export function LiveInbox({
             };
           })
         );
-        dispatchStatusEvent(conversationId, mapToBackendStatus(prevStatus));
       }
     },
     [workspaceId]
@@ -1315,6 +1321,41 @@ export function LiveInbox({
     ? Boolean(visitorTypingByConv[selectedConversation.id])
     : false;
 
+  const isMobileInspectorOpen =
+    !isDesktop && showInspector && Boolean(selectedConversation);
+
+  // Move focus into mobile VisitorInspector drawer when opened and restore to toggle button on close
+  useEffect(() => {
+    const wasOpen = prevMobileInspectorOpenRef.current;
+    prevMobileInspectorOpenRef.current = isMobileInspectorOpen;
+
+    if (isMobileInspectorOpen) {
+      const raf = requestAnimationFrame(() => {
+        const closeBtn =
+          mobileInspectorDrawerRef.current?.querySelector<HTMLButtonElement>(
+            'button[aria-label="Close Details panel"]'
+          );
+        if (closeBtn) {
+          closeBtn.focus();
+        } else {
+          mobileInspectorDrawerRef.current?.focus();
+        }
+      });
+      return () => cancelAnimationFrame(raf);
+    }
+
+    if (wasOpen && !isDesktop && selectedIdRef.current) {
+      const raf = requestAnimationFrame(() => {
+        const toggleBtn =
+          mobileThreadWrapperRef.current?.querySelector<HTMLButtonElement>(
+            'button[aria-label="Toggle visitor details panel"]'
+          );
+        toggleBtn?.focus();
+      });
+      return () => cancelAnimationFrame(raf);
+    }
+  }, [isMobileInspectorOpen, isDesktop]);
+
   const conversationListNode = (
     <ConversationList
       conversations={filteredConversations}
@@ -1353,7 +1394,11 @@ export function LiveInbox({
     <TooltipProvider delayDuration={250} skipDelayDuration={200}>
       {/* Conditional socket bridges — zero dummy sockets; reuse DashboardProvider socket when mounted inside it */}
       {!hasDashboardSocket && workspaceId && (
-        <InboxSocketBridge workspaceId={workspaceId} onEvent={handleInboxEvent} />
+        <InboxSocketBridge
+          key={workspaceId}
+          workspaceId={workspaceId}
+          onEvent={forwardDashboardInboxEvent}
+        />
       )}
       {workspaceId && selectedId && (
         <ChatRoomSocketBridge
@@ -1395,7 +1440,13 @@ export function LiveInbox({
             {!selectedConversation ? (
               <div className="h-full w-full">{conversationListNode}</div>
             ) : (
-              <div className="h-full w-full flex">{activeThreadNode}</div>
+              <div
+                ref={mobileThreadWrapperRef}
+                inert={isMobileInspectorOpen}
+                className="h-full w-full flex"
+              >
+                {activeThreadNode}
+              </div>
             )}
 
             {/* Mobile (<1024px) Slide-over Visitor Inspector Drawer */}
@@ -1415,8 +1466,13 @@ export function LiveInbox({
                   className="absolute inset-0 bg-black/50 backdrop-blur-[1px]"
                 />
                 <div
+                  ref={mobileInspectorDrawerRef}
+                  tabIndex={-1}
+                  role="dialog"
+                  aria-modal={showInspector ? true : undefined}
+                  aria-label="Visitor details"
                   className={cn(
-                    "relative z-10 h-full w-[min(320px,88vw)] bg-background shadow-2xl transition-transform duration-240 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none",
+                    "relative z-10 h-full w-[min(320px,88vw)] bg-background shadow-2xl transition-transform duration-240 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none focus:outline-none",
                     showInspector ? "translate-x-0" : "translate-x-full"
                   )}
                 >

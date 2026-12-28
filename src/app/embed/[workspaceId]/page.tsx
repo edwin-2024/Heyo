@@ -5,52 +5,106 @@ import { UnauthorizedOrigin } from "./unauthorized";
 
 export const dynamic = "force-dynamic";
 
+function isLocalhostHostname(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]";
+}
+
+function extractRequestHostname(hostHeader: string): string {
+  const trimmed = hostHeader.trim();
+  if (!trimmed) return "";
+  try {
+    return new URL(`http://${trimmed}`).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+function parseHttpOrigin(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return "";
+    }
+    return parsed.origin;
+  } catch {
+    return "";
+  }
+}
+
 function isOriginAllowed(requestOrigin: string, allowedEntries: string[]): boolean {
-  if (allowedEntries.length === 0) return true;
+  // Fail closed when allowedDomains is empty
+  if (allowedEntries.length === 0) return false;
   if (!requestOrigin) return false;
 
-  // Wildcard allows any origin
-  if (allowedEntries.some((e) => e.trim() === "*")) return true;
-
-  let reqHost = "";
+  let parsedReq: URL;
   try {
-    reqHost = new URL(requestOrigin).host; // e.g. "localhost:5000" or "example.com"
+    parsedReq = new URL(requestOrigin);
   } catch {
-    reqHost = requestOrigin.replace(/^https?:\/\//, "").split("/")[0];
+    return false;
   }
 
-  // Local development: allow localhost and 127.0.0.1 on any port so local test sites work effortlessly
-  if (process.env.NODE_ENV !== "production") {
-    if (reqHost.startsWith("localhost") || reqHost.startsWith("127.0.0.1")) {
-      return true;
-    }
+  if (parsedReq.protocol !== "http:" && parsedReq.protocol !== "https:") {
+    return false;
+  }
+
+  const reqOrigin = parsedReq.origin.toLowerCase();
+  const reqProtocol = parsedReq.protocol;
+  const reqHostname = parsedReq.hostname.toLowerCase();
+  const reqPort = parsedReq.port;
+
+  // Explicit wildcard entry allows any valid http/https origin
+  if (allowedEntries.some((entry) => entry.trim() === "*")) {
+    return true;
+  }
+
+  // Local development convenience only after confirming allowedEntries is non-empty
+  if (process.env.NODE_ENV !== "production" && isLocalhostHostname(reqHostname)) {
+    return true;
   }
 
   return allowedEntries.some((entry) => {
-    const clean = entry.trim();
+    const clean = entry.trim().toLowerCase();
     if (!clean) return false;
 
-    // Direct string match (e.g. "http://localhost:5000")
-    if (requestOrigin === clean) return true;
-
-    // Host matching
-    let entryHost = clean;
-    try {
-      if (clean.startsWith("http://") || clean.startsWith("https://")) {
-        entryHost = new URL(clean).host;
+    // Entry includes explicit scheme -> compare full origin (scheme + exact hostname + port)
+    if (clean.startsWith("http://") || clean.startsWith("https://")) {
+      const wildcardMatch = clean.match(/^(https?:)\/\/\*\.([^/:]+)(?::(\d+))?(?:\/.*)?$/);
+      if (wildcardMatch) {
+        const [, entryProto, rootDomain, entryPort = ""] = wildcardMatch;
+        if (reqProtocol !== entryProto) return false;
+        if (entryPort !== reqPort) return false;
+        return reqHostname === rootDomain || reqHostname.endsWith(`.${rootDomain}`);
       }
-    } catch {}
 
-    if (reqHost.toLowerCase() === entryHost.toLowerCase()) return true;
-
-    // Wildcard subdomain matching (e.g. "*.example.com")
-    if (entryHost.startsWith("*.")) {
-      const root = entryHost.slice(2).toLowerCase();
-      const lReq = reqHost.toLowerCase();
-      return lReq === root || lReq.endsWith("." + root);
+      try {
+        const parsedEntry = new URL(clean);
+        return parsedEntry.origin.toLowerCase() === reqOrigin;
+      } catch {
+        return false;
+      }
     }
 
-    return false;
+    // Bare domain / host -> enforce explicit https:// matching
+    if (reqProtocol !== "https:") return false;
+
+    const hostOnly = clean.split("/")[0];
+    if (hostOnly.startsWith("*.")) {
+      const wildcardMatch = hostOnly.match(/^\*\.([^:]+)(?::(\d+))?$/);
+      if (!wildcardMatch) return false;
+      const [, rootDomain, entryPort = ""] = wildcardMatch;
+      if (entryPort !== reqPort) return false;
+      return reqHostname === rootDomain || reqHostname.endsWith(`.${rootDomain}`);
+    }
+
+    try {
+      const parsedEntry = new URL(`https://${hostOnly}`);
+      return parsedEntry.origin.toLowerCase() === reqOrigin;
+    } catch {
+      return false;
+    }
   });
 }
 
@@ -62,76 +116,106 @@ export default async function EmbedPage({
   searchParams: Promise<{ visitor_token?: string; position?: string; origin?: string }>;
 }) {
   const { workspaceId } = await params;
-  const { visitor_token, position = "right", origin: queryOrigin } = await searchParams;
+  const { visitor_token, position, origin: queryOrigin } = await searchParams;
 
   const headerStore = await headers();
   const referer = headerStore.get("referer") || "";
+  const requestHostHeader =
+    headerStore.get("x-forwarded-host") || headerStore.get("host") || "";
 
-  let refererOrigin = "";
-  try {
-    if (referer) {
-      refererOrigin = new URL(referer).origin;
+  // Trust HTTP Referer header origin primarily; never let attacker ?origin= override Referer
+  const refererOrigin = parseHttpOrigin(referer);
+  const requestHostname = extractRequestHostname(requestHostHeader);
+  const isDevLocalhostRequest =
+    process.env.NODE_ENV !== "production" && isLocalhostHostname(requestHostname);
+
+  let effectiveOrigin = refererOrigin;
+  if (!effectiveOrigin && isDevLocalhostRequest) {
+    // Allow missing Referer ONLY in local dev when explicitly running on localhost
+    if (queryOrigin) {
+      const parsedQueryOrigin = parseHttpOrigin(queryOrigin);
+      if (parsedQueryOrigin) {
+        try {
+          if (isLocalhostHostname(new URL(parsedQueryOrigin).hostname)) {
+            effectiveOrigin = parsedQueryOrigin;
+          }
+        } catch {
+          effectiveOrigin = "";
+        }
+      }
+    } else if (requestHostHeader) {
+      effectiveOrigin = parseHttpOrigin(`http://${requestHostHeader}`);
     }
-  } catch (e) {
-    // Ignore invalid referer URL
   }
 
-  const effectiveOrigin = (queryOrigin || refererOrigin || "").trim();
-
-  // Fallback defaults if not found
-  let settings = {
-    primaryColor: "#0284c7",
-    allowedDomains: "http://localhost:5000, http://localhost:3000, localhost:5000, localhost:3000",
-    brandTitle: "Heyo Support",
-    botDisplayName: "Heyo AI Agent",
-    botAvatarType: "glass",
-    customAvatarUrl: "",
-    themeMode: "system",
-    welcomeMessage: "Hey there! 👋 How can our team or AI assistant help you today?",
-    allowHumanEscalation: true,
-    suggestedQuestions: "[]",
-  };
+  let dbSettings: {
+    primaryColor: string;
+    allowedDomains: string;
+    brandTitle: string;
+    botDisplayName: string;
+    botAvatarType: string;
+    customAvatarUrl: string | null;
+    themeMode: string;
+    welcomeMessage: string;
+    allowHumanEscalation: boolean;
+    suggestedQuestions: string | null;
+  } | null = null;
 
   try {
-    const dbSettings = await prisma.widgetSettings.findUnique({
+    dbSettings = await prisma.widgetSettings.findUnique({
       where: { workspaceId },
+      select: {
+        primaryColor: true,
+        allowedDomains: true,
+        brandTitle: true,
+        botDisplayName: true,
+        botAvatarType: true,
+        customAvatarUrl: true,
+        themeMode: true,
+        welcomeMessage: true,
+        allowHumanEscalation: true,
+        suggestedQuestions: true,
+      },
     });
-    if (dbSettings) {
-      settings = {
-        primaryColor: dbSettings.primaryColor || settings.primaryColor,
-        allowedDomains: dbSettings.allowedDomains ?? settings.allowedDomains,
-        brandTitle: dbSettings.brandTitle || settings.brandTitle,
-        botDisplayName: dbSettings.botDisplayName || settings.botDisplayName,
-        botAvatarType: dbSettings.botAvatarType || settings.botAvatarType,
-        customAvatarUrl: dbSettings.customAvatarUrl || "",
-        themeMode: dbSettings.themeMode || settings.themeMode,
-        welcomeMessage: dbSettings.welcomeMessage || settings.welcomeMessage,
-        allowHumanEscalation: dbSettings.allowHumanEscalation ?? true,
-        suggestedQuestions: dbSettings.suggestedQuestions ?? "[]",
-      };
-    }
-  } catch (e) {
-    // Ignore DB errors or missing table for now
+  } catch {
+    // Fail closed on DB errors without leaking sensitive details
+    return (
+      <UnauthorizedOrigin
+        clientOrigin={effectiveOrigin}
+        allowedDomains=""
+      />
+    );
   }
 
-  const domains = settings.allowedDomains
+  // Fail closed if workspace widget settings do not exist
+  if (!dbSettings) {
+    return (
+      <UnauthorizedOrigin
+        clientOrigin={effectiveOrigin}
+        allowedDomains=""
+      />
+    );
+  }
+
+  const domains = (dbSettings.allowedDomains || "")
     .split(",")
     .map((d) => d.trim())
     .filter(Boolean);
 
-  // Per ADR-0006: Check allowed domains strictly against the origin
+  // Per ADR-0006: Fail closed if allowedDomains is empty or origin does not match
   const allowed = isOriginAllowed(effectiveOrigin, domains);
 
   if (!allowed) {
     return (
       <UnauthorizedOrigin
         clientOrigin={effectiveOrigin}
-        allowedDomains={settings.allowedDomains}
+        allowedDomains={dbSettings.allowedDomains}
       />
     );
   }
 
-  if (!visitor_token) {
+  const cleanVisitorToken = visitor_token?.trim();
+  if (!cleanVisitorToken) {
     return (
       <div className="flex h-full w-full items-center justify-center bg-white text-sm text-gray-500 rounded-lg">
         Missing Visitor Token
@@ -139,12 +223,28 @@ export default async function EmbedPage({
     );
   }
 
+  const safePosition = position === "left" ? "left" : "right";
+  const publicSettings = {
+    primaryColor: dbSettings.primaryColor || "#0284c7",
+    brandTitle: dbSettings.brandTitle || "Heyo Support",
+    botDisplayName: dbSettings.botDisplayName || "Heyo AI Agent",
+    botAvatarType: dbSettings.botAvatarType || "glass",
+    customAvatarUrl: dbSettings.customAvatarUrl || "",
+    themeMode: dbSettings.themeMode || "system",
+    welcomeMessage:
+      dbSettings.welcomeMessage ||
+      "Hey there! 👋 How can our team or AI Agent help you today?",
+    allowHumanEscalation: dbSettings.allowHumanEscalation ?? true,
+    suggestedQuestions: dbSettings.suggestedQuestions ?? "[]",
+  };
+
   return (
     <EmbedClient
       workspaceId={workspaceId}
-      visitorToken={visitor_token}
-      position={position}
-      settings={settings}
+      visitorToken={cleanVisitorToken}
+      position={safePosition}
+      verifiedOrigin={refererOrigin}
+      settings={publicSettings}
     />
   );
 }

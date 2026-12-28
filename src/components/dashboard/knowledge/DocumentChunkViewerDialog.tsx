@@ -203,7 +203,7 @@ export function DocumentChunkViewerDialog({
             <Input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search passage content across indexed Document Chunks..."
+              placeholder="Search content across indexed Document Chunks..."
               className="pl-8 h-8 text-xs bg-background/80 border-border focus-visible:ring-1"
             />
             {searchQuery && (
@@ -315,7 +315,7 @@ export function DocumentChunkViewerDialog({
                             </Button>
                           </TooltipTrigger>
                           <TooltipContent side="top">
-                            {isCopied ? "Copied!" : "Copy passage text"}
+                            {isCopied ? "Copied!" : "Copy chunk text"}
                           </TooltipContent>
                         </Tooltip>
                       </div>

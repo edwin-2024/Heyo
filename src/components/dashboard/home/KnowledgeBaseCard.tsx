@@ -151,6 +151,15 @@ export function KnowledgeBaseCard({ workspaceId }: KnowledgeBaseCardProps) {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dragCounterRef = useRef<number>(0);
+  const stageTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+
+  useEffect(() => {
+    const timers = stageTimersRef.current;
+    return () => {
+      timers.forEach((timer) => clearTimeout(timer));
+      timers.clear();
+    };
+  }, []);
 
   // 1. Fetch Documents from Neon Postgres DB
   const fetchDocuments = useCallback(
@@ -220,6 +229,13 @@ export function KnowledgeBaseCard({ workspaceId }: KnowledgeBaseCardProps) {
       const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
       let currentId = tempId;
       let stageTimer: ReturnType<typeof setTimeout> | null = null;
+      const clearStageTimer = () => {
+        if (stageTimer !== null) {
+          clearTimeout(stageTimer);
+          stageTimersRef.current.delete(stageTimer);
+          stageTimer = null;
+        }
+      };
 
       const optimisticDoc: KnowledgeDocument = {
         id: tempId,
@@ -281,19 +297,22 @@ export function KnowledgeBaseCard({ workspaceId }: KnowledgeBaseCardProps) {
         );
         setDocStage(resolvedId, "chunking");
 
-        stageTimer = setTimeout(() => {
+        const timer = setTimeout(() => {
+          stageTimersRef.current.delete(timer);
+          if (stageTimer === timer) {
+            stageTimer = null;
+          }
           setDocStage(resolvedId, "embedding");
         }, 850);
+        stageTimer = timer;
+        stageTimersRef.current.add(timer);
 
         await orpc.document.ingest({
           workspaceId,
           documentId: resolvedId,
         });
 
-        if (stageTimer) {
-          clearTimeout(stageTimer);
-          stageTimer = null;
-        }
+        clearStageTimer();
         setDocStage(resolvedId, "ready");
         await fetchDocuments(false);
 
@@ -312,10 +331,7 @@ export function KnowledgeBaseCard({ workspaceId }: KnowledgeBaseCardProps) {
             .catch(() => {});
         }
       } catch (err: unknown) {
-        if (stageTimer) {
-          clearTimeout(stageTimer);
-          stageTimer = null;
-        }
+        clearStageTimer();
         const errorMsg = err instanceof Error ? err.message : "Unknown error";
         console.error(`Failed to ingest ${file.name}:`, err);
         setErrorMessage(`Failed to upload "${file.name}": ${errorMsg}`);
@@ -474,7 +490,7 @@ export function KnowledgeBaseCard({ workspaceId }: KnowledgeBaseCardProps) {
                 Knowledge Base & Documents
               </CardTitle>
               <CardDescription className="text-xs">
-                Upload product documentation, FAQs, and guides (.pdf, .md, .txt up to 10MB). Heyo AI Agent chunks and indexes passages for grounded support answers.
+                Upload product documentation, FAQs, and guides (.pdf, .md, .txt up to 10MB). Heyo AI Agent chunks and indexes Document Chunks for grounded support answers.
               </CardDescription>
             </div>
           </div>
@@ -516,7 +532,7 @@ export function KnowledgeBaseCard({ workspaceId }: KnowledgeBaseCardProps) {
           <div
             role="alert"
             className={cn(
-              "flex items-start justify-between p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-xs transition-[opacity,transform] duration-150 starting:opacity-0 starting:-translate-y-1",
+              "flex items-start justify-between p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-xs transition-[opacity,transform] duration-150 starting:opacity-0 starting:-translate-y-1 motion-reduce:starting:translate-y-0 motion-reduce:transition-none",
               EASE_OUT
             )}
           >
@@ -822,7 +838,7 @@ export function KnowledgeBaseCard({ workspaceId }: KnowledgeBaseCardProps) {
                             </Button>
                           </TooltipTrigger>
                           <TooltipContent side="top">
-                            View Document Chunks & passages
+                            View Document Chunks
                           </TooltipContent>
                         </Tooltip>
 
@@ -830,7 +846,7 @@ export function KnowledgeBaseCard({ workspaceId }: KnowledgeBaseCardProps) {
                         {isConfirming ? (
                           <div
                             className={cn(
-                              "flex items-center gap-1 transition-[transform,opacity] duration-[180ms] starting:opacity-0 starting:translate-x-2",
+                              "flex items-center gap-1 transition-[transform,opacity] duration-[180ms] starting:opacity-0 starting:translate-x-2 motion-reduce:starting:translate-x-0 motion-reduce:transition-none",
                               EASE_OUT
                             )}
                           >

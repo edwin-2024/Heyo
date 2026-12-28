@@ -322,7 +322,7 @@ export function WidgetSimulator({ settings }: WidgetSimulatorProps) {
           {isOpen ? (
             <div
               className={cn(
-                "w-full sm:w-[360px] max-w-full h-[460px] sm:h-[490px] rounded-2xl border shadow-2xl flex flex-col overflow-hidden transition-[transform,opacity] duration-200 [transition-timing-function:cubic-bezier(0.23,1,0.32,1)] starting:opacity-0 starting:translate-y-3 starting:scale-[0.96] motion-reduce:transition-none",
+                "w-full sm:w-[360px] max-w-full h-[460px] sm:h-[490px] rounded-2xl border shadow-2xl flex flex-col overflow-hidden transition-[transform,opacity] duration-200 [transition-timing-function:cubic-bezier(0.23,1,0.32,1)] starting:opacity-0 starting:translate-y-3 starting:scale-[0.96] motion-reduce:starting:translate-y-0 motion-reduce:starting:scale-100 motion-reduce:transition-none",
                 settings.position === "left"
                   ? "origin-bottom-left"
                   : "origin-bottom-right",
@@ -506,7 +506,7 @@ export function WidgetSimulator({ settings }: WidgetSimulatorProps) {
                     <div
                       key={msg.id}
                       className={cn(
-                        "flex transition-[opacity,transform] duration-[180ms] [transition-timing-function:cubic-bezier(0.23,1,0.32,1)] starting:opacity-0 starting:translate-y-1.5",
+                        "flex transition-[opacity,transform] duration-[180ms] [transition-timing-function:cubic-bezier(0.23,1,0.32,1)] starting:opacity-0 starting:translate-y-1.5 motion-reduce:starting:translate-y-0",
                         isVisitor
                           ? "justify-end"
                           : "justify-start items-start gap-2"
@@ -736,7 +736,7 @@ export function WidgetSimulator({ settings }: WidgetSimulatorProps) {
             <Button
               type="button"
               onClick={() => setIsOpen(true)}
-              className="gap-2.5 px-4 py-3 rounded-full text-white shadow-xl hover:opacity-95 h-auto cursor-pointer border border-white/20 backdrop-blur-md transition-[transform,opacity] duration-200 [transition-timing-function:cubic-bezier(0.23,1,0.32,1)] starting:opacity-0 starting:scale-95"
+              className="gap-2.5 px-4 py-3 rounded-full text-white shadow-xl hover:opacity-95 h-auto cursor-pointer border border-white/20 backdrop-blur-md transition-[transform,opacity] duration-200 [transition-timing-function:cubic-bezier(0.23,1,0.32,1)] starting:opacity-0 starting:scale-95 motion-reduce:starting:scale-100"
               style={{ backgroundColor: settings.primaryColor }}
             >
               {settings.botAvatarType === "custom" &&

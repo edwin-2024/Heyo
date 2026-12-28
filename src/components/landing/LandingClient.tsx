@@ -31,6 +31,10 @@ export function LandingClient({ initialHasSession }: LandingClientProps) {
   const [videoReady, setVideoReady] = useState(false);
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const firstNavBtnRef = useRef<HTMLButtonElement | null>(null);
+  const menuToggleBtnRef = useRef<HTMLButtonElement | null>(null);
+  const wasMenuOpenRef = useRef(false);
+  const skipFocusRestoreRef = useRef(false);
 
   // Respect prefers-reduced-motion cleanly for background ambient video
   useEffect(() => {
@@ -59,13 +63,29 @@ export function LandingClient({ initialHasSession }: LandingClientProps) {
     }
   }, []);
 
-  // Manage body class for menu open state
+  // Manage body class and focus containment for mobile drawer menu
   useEffect(() => {
+    const prevOpen = wasMenuOpenRef.current;
+    wasMenuOpenRef.current = menuOpen;
+
     if (menuOpen) {
       document.body.classList.add("menu-open");
-    } else {
-      document.body.classList.remove("menu-open");
+      skipFocusRestoreRef.current = false;
+      const rafId = requestAnimationFrame(() => {
+        firstNavBtnRef.current?.focus();
+      });
+      return () => {
+        cancelAnimationFrame(rafId);
+        document.body.classList.remove("menu-open");
+      };
     }
+
+    document.body.classList.remove("menu-open");
+    if (prevOpen && !skipFocusRestoreRef.current) {
+      menuToggleBtnRef.current?.focus();
+    }
+    skipFocusRestoreRef.current = false;
+
     return () => {
       document.body.classList.remove("menu-open");
     };
@@ -131,6 +151,7 @@ export function LandingClient({ initialHasSession }: LandingClientProps) {
   }, []);
 
   const openPill = useCallback((type: ModalType) => {
+    skipFocusRestoreRef.current = true;
     setModalType(type);
     setMenuOpen(false);
   }, []);
@@ -195,6 +216,7 @@ export function LandingClient({ initialHasSession }: LandingClientProps) {
           {/* Left: Brand Logo */}
           <Link
             href="/"
+            inert={menuOpen}
             className="logo appear appear--scale inline-flex items-center gap-[9px] justify-self-start font-semibold text-white tracking-[-0.03em] select-none"
             style={
               {
@@ -244,6 +266,7 @@ export function LandingClient({ initialHasSession }: LandingClientProps) {
               style={{ "--d": "60ms" } as React.CSSProperties}
             >
               <Button
+                ref={firstNavBtnRef}
                 type="button"
                 variant="liquidPill"
                 size="nav"
@@ -303,6 +326,7 @@ export function LandingClient({ initialHasSession }: LandingClientProps) {
           {/* Right: Auth Action & Mobile Burger */}
           <div className="flex items-center gap-3 justify-self-end z-50 min-h-[40px]">
             <span
+              inert={menuOpen}
               className="appear appear--scale inline-block"
               style={{ "--d": "180ms" } as React.CSSProperties}
             >
@@ -313,9 +337,10 @@ export function LandingClient({ initialHasSession }: LandingClientProps) {
 
             {/* Mobile Hamburger Button */}
             <button
+              ref={menuToggleBtnRef}
               type="button"
               className="min-[901px]:hidden flex flex-col justify-center items-center w-[42px] h-[42px] rounded-[6px] border border-white/15 bg-[rgba(8,8,8,0.55)] hover:border-[rgba(255,255,255,0.32)] hover:bg-[rgba(255,255,255,0.05)] transition-colors duration-150 ease-[var(--ease-out)] active:scale-[0.97] cursor-pointer z-60"
-              onClick={() => setMenuOpen(!menuOpen)}
+              onClick={() => setMenuOpen((prev) => !prev)}
               aria-controls="site-nav"
               aria-expanded={menuOpen}
               aria-label={menuOpen ? "Close menu" : "Open menu"}
@@ -345,6 +370,7 @@ export function LandingClient({ initialHasSession }: LandingClientProps) {
         {/* Hero Section - Optically Centered in Mid Viewport */}
         <main
           id="top"
+          inert={menuOpen}
           className="hero flex items-center justify-center min-h-0 px-6 max-[900px]:px-5 my-auto"
           style={{
             paddingTop: "16px",
@@ -463,6 +489,7 @@ export function LandingClient({ initialHasSession }: LandingClientProps) {
 
         {/* Stats Footer */}
         <footer
+          inert={menuOpen}
           className="stats flex items-center justify-between gap-6 max-[900px]:flex-col max-[900px]:items-center text-[#d8d8d8]"
           style={{
             padding: "0 var(--stats-x) max(var(--stats-y), env(safe-area-inset-bottom))",

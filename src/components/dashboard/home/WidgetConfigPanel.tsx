@@ -405,7 +405,7 @@ export function WidgetConfigPanel({
             {settings.botAvatarType === "custom" && (
               <div
                 className={cn(
-                  "p-3.5 rounded-xl bg-muted/40 border border-border/80 space-y-3 transition-[opacity,transform] duration-150 starting:opacity-0 starting:-translate-y-1",
+                  "p-3.5 rounded-xl bg-muted/40 border border-border/80 space-y-3 transition-[opacity,transform] duration-150 starting:opacity-0 starting:-translate-y-1 motion-reduce:starting:translate-y-0",
                   EASE_OUT
                 )}
               >

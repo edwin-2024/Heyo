@@ -9,8 +9,8 @@ function safeDecodeURIComponent(value: string): string | null {
   }
 }
 
-function getAdminSecret(lobby?: Party.Lobby): string | undefined {
-  const envSecret = lobby?.env?.PARTYKIT_ADMIN_SECRET;
+function getAdminSecret(env?: Record<string, unknown>): string | undefined {
+  const envSecret = env?.PARTYKIT_ADMIN_SECRET;
   if (typeof envSecret === "string" && envSecret.length > 0) {
     return envSecret;
   }
@@ -41,7 +41,7 @@ export default class HeyoPartyServer implements Party.Server {
     }
 
     if (roomId.startsWith("inbox_")) {
-      const secret = getAdminSecret(lobby);
+      const secret = getAdminSecret(lobby.env);
       if (!secret) {
         console.warn(
           "[partykit] PARTYKIT_ADMIN_SECRET is not set; rejecting inbox WebSocket upgrade."
@@ -72,7 +72,7 @@ export default class HeyoPartyServer implements Party.Server {
 
     if (req.method === "POST") {
       const authHeader = req.headers.get("authorization");
-      const expectedSecret = process.env.PARTYKIT_ADMIN_SECRET;
+      const expectedSecret = getAdminSecret(this.room.env);
 
       if (!expectedSecret) {
         console.warn("[partykit] PARTYKIT_ADMIN_SECRET is not set; rejecting POST.");

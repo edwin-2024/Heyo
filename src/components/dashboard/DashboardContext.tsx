@@ -86,7 +86,11 @@ function AuthenticatedInboxSocket({
   onConnectionChange,
 }: AuthenticatedInboxSocketProps) {
   const tokenRef = useRef(token);
-  tokenRef.current = token;
+  const openedSinceTokenRef = useRef(false);
+  if (tokenRef.current !== token) {
+    tokenRef.current = token;
+    openedSinceTokenRef.current = false;
+  }
 
   const onEventRef = useRef(onEvent);
   onEventRef.current = onEvent;
@@ -112,11 +116,16 @@ function AuthenticatedInboxSocket({
     room: `inbox_${workspaceId}`,
     query,
     onOpen() {
+      openedSinceTokenRef.current = true;
       onConnectionChangeRef.current?.(true);
     },
     onClose() {
       onConnectionChangeRef.current?.(false);
-      if (Date.now() >= expiresAtRef.current - TOKEN_REFRESH_LEAD_MS) {
+      // Refresh if ticket is near expiry OR handshake closed before opening (e.g. rotated secret / 401).
+      if (
+        !openedSinceTokenRef.current ||
+        Date.now() >= expiresAtRef.current - TOKEN_REFRESH_LEAD_MS
+      ) {
         onNeedTokenRefreshRef.current();
       }
     },

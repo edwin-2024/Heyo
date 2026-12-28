@@ -6,7 +6,6 @@ import { pub } from "@/server/orpc";
 import { prisma } from "@/server/db";
 import { broadcastToPartyKit } from "@/server/party";
 import {
-  assertWorkspaceOwnerRecord,
   canAccessWorkspace,
   getSessionUserId,
   requireWorkspaceOwner,
@@ -99,12 +98,10 @@ export const conversationRouter = {
       const vToken = deriveVisitorToken(workspaceId, conversationId, visitorToken);
       const effectiveConvId = deriveEffectiveConversationId(workspaceId, conversationId);
 
-      // 0. Reject unauthenticated non-visitor senders before touching Postgres in production.
-      if (sender !== "visitor" && process.env.NODE_ENV === "production") {
-        const userId = await getSessionUserId();
-        if (!userId) {
-          throw new ORPCError("UNAUTHORIZED", { message: "Unauthorized" });
-        }
+      // 0. Resolve session once and reject unauthenticated non-visitor senders before touching Postgres in production.
+      const callerUserId = sender !== "visitor" ? await getSessionUserId() : null;
+      if (sender !== "visitor" && !callerUserId && process.env.NODE_ENV === "production") {
+        throw new ORPCError("UNAUTHORIZED", { message: "Unauthorized" });
       }
 
       // 1. Verify workspace exists and prefetch widget settings (never auto-create workspaces).
@@ -128,7 +125,13 @@ export const conversationRouter = {
 
       // 2. Non-visitor senders must be authenticated workspace owners.
       if (sender !== "visitor") {
-        await assertWorkspaceOwnerRecord(workspace);
+        if (!canAccessWorkspace(workspace.ownerUserId, callerUserId)) {
+          throw new ORPCError(callerUserId ? "FORBIDDEN" : "UNAUTHORIZED", {
+            message: callerUserId
+              ? "Forbidden: You do not have access to this workspace"
+              : "Unauthorized",
+          });
+        }
       }
 
       // 3. Look up or race-safely create the conversation.

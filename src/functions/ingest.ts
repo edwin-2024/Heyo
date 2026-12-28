@@ -111,7 +111,7 @@ export default {
       return new Response(
         JSON.stringify({
           ok: false,
-          error: error instanceof Error ? error.message : "Internal server error",
+          error: "Internal server error",
         }),
         {
           status: 500,

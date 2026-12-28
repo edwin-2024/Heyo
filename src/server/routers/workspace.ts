@@ -103,14 +103,19 @@ export const workspaceRouter = {
       const userId = sessionUser?.id ?? "demo-operator-1";
       const userName = sessionUser?.name || "Default";
 
-      let workspace = await prisma.workspace.findFirst({
-        where: { ownerUserId: userId },
-        include: { widgetSettings: true },
-        orderBy: { createdAt: "desc" },
-      });
+      const workspace = await prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('heyo_workspace_init'), hashtext(${userId}))`;
 
-      if (!workspace) {
-        workspace = await prisma.workspace.create({
+        const existing = await tx.workspace.findFirst({
+          where: { ownerUserId: userId },
+          include: { widgetSettings: true },
+          orderBy: { createdAt: "desc" },
+        });
+        if (existing) {
+          return existing;
+        }
+
+        return tx.workspace.create({
           data: {
             name: `${userName}'s Workspace`,
             ownerUserId: userId,
@@ -123,7 +128,7 @@ export const workspaceRouter = {
           },
           include: { widgetSettings: true },
         });
-      }
+      });
 
       return workspace;
     }),
@@ -163,42 +168,46 @@ export const workspaceRouter = {
         throw new ORPCError("UNAUTHORIZED", { message: "Unauthorized" });
       }
 
-      const existing = await prisma.workspace.findFirst({
-        where: { ownerUserId: userId },
-        include: { widgetSettings: true },
-        orderBy: { createdAt: "desc" },
-      });
+      return prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('heyo_workspace_init'), hashtext(${userId}))`;
 
-      if (existing) {
-        const updated = await prisma.workspace.update({
-          where: { id: existing.id },
-          data: { name: cleanName },
+        const existing = await tx.workspace.findFirst({
+          where: { ownerUserId: userId },
           include: { widgetSettings: true },
+          orderBy: { createdAt: "desc" },
         });
 
-        if (updated.widgetSettings && shouldSyncBrandTitle(updated.widgetSettings.brandTitle)) {
-          const updatedSettings = await prisma.widgetSettings.update({
-            where: { workspaceId: updated.id },
-            data: { brandTitle: cleanName },
+        if (existing) {
+          const updated = await tx.workspace.update({
+            where: { id: existing.id },
+            data: { name: cleanName },
+            include: { widgetSettings: true },
           });
-          return { ...updated, widgetSettings: updatedSettings };
+
+          if (updated.widgetSettings && shouldSyncBrandTitle(updated.widgetSettings.brandTitle)) {
+            const updatedSettings = await tx.widgetSettings.update({
+              where: { workspaceId: updated.id },
+              data: { brandTitle: cleanName },
+            });
+            return { ...updated, widgetSettings: updatedSettings };
+          }
+
+          return updated;
         }
 
-        return updated;
-      }
-
-      return prisma.workspace.create({
-        data: {
-          name: cleanName,
-          ownerUserId: userId,
-          widgetSettings: {
-            create: {
-              brandTitle: cleanName,
-              suggestedQuestions: "[]",
+        return tx.workspace.create({
+          data: {
+            name: cleanName,
+            ownerUserId: userId,
+            widgetSettings: {
+              create: {
+                brandTitle: cleanName,
+                suggestedQuestions: "[]",
+              },
             },
           },
-        },
-        include: { widgetSettings: true },
+          include: { widgetSettings: true },
+        });
       });
     }),
 

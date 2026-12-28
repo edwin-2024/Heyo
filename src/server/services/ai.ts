@@ -856,7 +856,7 @@ export async function processVisitorMessageAI({
       streamMessageId: messageId,
       text: "I encountered an issue processing your request. Connecting you with a human team member.",
       metadata: {
-        error: error instanceof Error ? error.message : String(error),
+        errorCode: "SYNTHESIS_ERROR",
         handoff: true,
       },
     });

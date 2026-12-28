@@ -26,7 +26,7 @@ const badgeVariants = cva(
           "border-border bg-muted/70 text-muted-foreground font-medium",
         // Liquid metal / glass design system variants
         liquidBadge:
-          "border-0 rounded-[5px] text-[#f2f2f2] bg-[linear-gradient(90deg,#7d7d7d_0%,#2a2a2a_52%,#0a0a0a_100%)] tracking-[-0.01em]",
+          "border-0 rounded-[5px] text-[#f2f2f2] bg-[linear-gradient(90deg,#4a4a4a_0%,#242424_52%,#0a0a0a_100%)] tracking-[-0.01em]",
         pill:
           "rounded-full px-2 py-0.5 text-[10px] font-semibold border-transparent",
       },

@@ -106,7 +106,7 @@ export const getDashboardContext = cache(async (): Promise<DashboardContextData>
   const userName = user.name || "Operator";
 
   const workspace = await prisma.$transaction(async (tx) => {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${user.id}))`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('heyo_workspace_init'), hashtext(${user.id}))`;
 
     const existing = await tx.workspace.findFirst({
       where: { ownerUserId: user.id },

@@ -90,7 +90,19 @@ export const conversationRouter = {
         visitorToken: z.string().min(1).optional(),
         sender: z.enum(["visitor", "bot", "operator", "system"]),
         text: z.string().min(1).max(10000),
-        metadata: z.record(z.string(), z.unknown()).optional(),
+        metadata: z
+          .record(z.string(), z.unknown())
+          .refine(
+            (val) => {
+              try {
+                return JSON.stringify(val).length <= 2048;
+              } catch {
+                return false;
+              }
+            },
+            { message: "Metadata payload exceeds 2KB limit" }
+          )
+          .optional(),
       })
     )
     .handler(async ({ input }) => {
@@ -382,11 +394,24 @@ export const conversationRouter = {
     .handler(async ({ input }) => {
       await requireWorkspaceOwner(input.workspaceId);
 
-      const groups = await prisma.conversation.groupBy({
-        by: ["status"],
-        where: { workspaceId: input.workspaceId },
-        _count: { _all: true },
-      });
+      const [groups, escalatedResolved] = await Promise.all([
+        prisma.conversation.groupBy({
+          by: ["status"],
+          where: { workspaceId: input.workspaceId },
+          _count: { _all: true },
+        }),
+        prisma.conversation.count({
+          where: {
+            workspaceId: input.workspaceId,
+            status: "RESOLVED",
+            messages: {
+              some: {
+                sender: { in: ["operator", "system"] },
+              },
+            },
+          },
+        }),
+      ]);
 
       let ai = 0;
       let waiting = 0;
@@ -403,8 +428,9 @@ export const conversationRouter = {
 
       const total = ai + waiting + operator + resolved;
       const active = ai + waiting + operator;
+      const deflected = Math.max(0, ai + (resolved - escalatedResolved));
       const deflectionRate =
-        total > 0 ? Math.round(((total - waiting - operator) / total) * 1000) / 10 : 0;
+        total > 0 ? Math.round((deflected / total) * 1000) / 10 : 0;
 
       return {
         total,
@@ -540,6 +566,14 @@ export const conversationRouter = {
         broadcastToPartyKit(`inbox_${input.workspaceId}`, {
           type: "conversation:status_changed",
           payload: { conversationId: conversation.id, status: "WAITING_HUMAN" },
+        }),
+        broadcastToPartyKit(`inbox_${input.workspaceId}`, {
+          type: "conversation:updated",
+          payload: {
+            conversationId: conversation.id,
+            status: "WAITING_HUMAN",
+            lastMessage: messagePayload,
+          },
         }),
       ]);
 

@@ -204,6 +204,7 @@ export function EmbedClient({
   const streamStateRef = useRef<
     Map<string, { lastSeq: number; pendingChunks: Map<number, string>; text: string }>
   >(new Map());
+  const completedStreamIdsRef = useRef<Set<string>>(new Set());
 
   const conversationId = `conv_${workspaceId}_${visitorToken}`;
   const activeConvFlagKey = `heyo_has_conv_${workspaceId}_${visitorToken}`;
@@ -402,6 +403,7 @@ export function EmbedClient({
         }
       } else if (data.type === "stream:start" && payload.messageId) {
         const messageId = payload.messageId;
+        if (completedStreamIdsRef.current.has(messageId)) return;
         if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
         setPartnerTyping(false);
         clearAwaitingReply();
@@ -426,6 +428,7 @@ export function EmbedClient({
         });
       } else if (data.type === "stream:chunk" && payload.messageId && typeof payload.chunk === "string") {
         const { messageId, chunk, seq } = payload;
+        if (completedStreamIdsRef.current.has(messageId)) return;
         if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
         setPartnerTyping(false);
         clearAwaitingReply();
@@ -468,6 +471,11 @@ export function EmbedClient({
       } else if (data.type === "stream:end" && payload.messageId) {
         const { messageId, fullText, persistedMessageId } = payload;
         streamStateRef.current.delete(messageId);
+        completedStreamIdsRef.current.add(messageId);
+        if (completedStreamIdsRef.current.size > 200) {
+          const oldest = completedStreamIdsRef.current.values().next().value;
+          if (oldest) completedStreamIdsRef.current.delete(oldest);
+        }
         setStreamingMessageId(null);
         setPartnerTyping(false);
         clearAwaitingReply();

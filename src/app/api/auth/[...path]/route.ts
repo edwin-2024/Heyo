@@ -30,7 +30,7 @@ async function handleIdempotentWithRetry(
       const response = await handler(request, context);
       if (response.status === 502 && attempt < maxRetries) {
         console.warn(
-          `[auth-proxy] Neon Auth returned 502 on ${request.url}, retrying attempt ${attempt + 1}...`
+          `[auth-proxy] Neon Auth returned 502 on ${request.nextUrl.pathname}, retrying attempt ${attempt + 1}...`
         );
         await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
         continue;
@@ -39,7 +39,7 @@ async function handleIdempotentWithRetry(
     } catch (err) {
       if (attempt < maxRetries) {
         console.warn(
-          `[auth-proxy] Transient error on ${request.url}, retrying attempt ${attempt + 1}...`,
+          `[auth-proxy] Transient error on ${request.nextUrl.pathname}, retrying attempt ${attempt + 1}...`,
           err
         );
         await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));

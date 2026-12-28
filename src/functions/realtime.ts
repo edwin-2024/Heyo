@@ -350,14 +350,31 @@ export default {
     const roomSockets = rooms.get(roomId)!;
     roomSockets.add(socket);
 
+    let lastTypingBroadcastAt = 0;
     socket.addEventListener("message", async (event) => {
+      // Public settings rooms are server-broadcast only.
+      if (roomId.startsWith("settings_")) return;
       try {
-        const data =
-          typeof event.data === "string"
-            ? (JSON.parse(event.data) as { type?: unknown })
-            : null;
+        const raw = typeof event.data === "string" ? event.data : "";
+        if (!raw || raw.length > 512) return;
+        const data = JSON.parse(raw) as {
+          type?: unknown;
+          payload?: { sender?: unknown } | null;
+        };
         if (data && data.type === "typing") {
-          await broadcast(roomId, data, socket);
+          const now = Date.now();
+          if (now - lastTypingBroadcastAt < 1000) return;
+          lastTypingBroadcastAt = now;
+          const rawSender = data.payload?.sender;
+          const safeSender =
+            rawSender === "visitor" || rawSender === "operator" || rawSender === "bot"
+              ? rawSender
+              : undefined;
+          await broadcast(
+            roomId,
+            safeSender ? { type: "typing", payload: { sender: safeSender } } : { type: "typing" },
+            socket
+          );
         }
       } catch {
         // Ignore malformed client frames.

@@ -56,6 +56,8 @@ function LoginForm() {
       );
     } else if (error) {
       setErrorMessage(`Authentication notice: ${error}`);
+    } else if (searchParams.get("verified") === "true") {
+      setErrorMessage(null);
     }
   }, [searchParams]);
 
@@ -192,6 +194,12 @@ function LoginForm() {
             </CardHeader>
 
             <CardContent className="space-y-4">
+              {!errorMessage && searchParams.get("verified") === "true" && (
+                <div className="flex items-start gap-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-700 dark:text-emerald-400">
+                  <span>Email verified! Sign in below to access your Workspace.</span>
+                </div>
+              )}
+
               {errorMessage && (
                 <div className="flex flex-col gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive">
                   <div className="flex items-start gap-2.5">

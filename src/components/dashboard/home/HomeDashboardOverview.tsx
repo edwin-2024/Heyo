@@ -46,25 +46,31 @@ export function HomeDashboardOverview({
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const idleTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingSettingsRef = useRef<WidgetSettings | null>(null);
+  const prevContextBrandTitleRef = useRef<string | undefined>(
+    resolvedSourceWorkspace?.widgetSettings?.brandTitle
+  );
   const updateWidgetSettingsLocal = dashboardCtx?.updateWidgetSettingsLocal;
 
-  // Keep synced with DashboardContext workspace updates (e.g., workspace rename)
+  // Keep synced with external DashboardContext workspace updates (e.g., workspace rename)
+  // without reverting unsaved brandTitle edits on every keystroke.
   useEffect(() => {
     if (!resolvedSourceWorkspace?.id) return;
     setWorkspaceName(resolvedSourceWorkspace.name);
+    const nextBrandTitle = resolvedSourceWorkspace.widgetSettings?.brandTitle;
     if (resolvedSourceWorkspace.id !== settings.workspaceId) {
+      prevContextBrandTitleRef.current = nextBrandTitle;
       setSettings(buildSettingsFromWorkspace(resolvedSourceWorkspace));
-    } else {
-      const nextBrandTitle = resolvedSourceWorkspace.widgetSettings?.brandTitle;
-      if (nextBrandTitle && nextBrandTitle !== settings.brandTitle) {
-        setSettings((prev) => ({ ...prev, brandTitle: nextBrandTitle }));
+    } else if (nextBrandTitle !== prevContextBrandTitleRef.current) {
+      prevContextBrandTitleRef.current = nextBrandTitle;
+      if (nextBrandTitle) {
+        setSettings((prev) =>
+          prev.brandTitle === nextBrandTitle
+            ? prev
+            : { ...prev, brandTitle: nextBrandTitle }
+        );
       }
     }
-  }, [
-    resolvedSourceWorkspace,
-    settings.workspaceId,
-    settings.brandTitle,
-  ]);
+  }, [resolvedSourceWorkspace, settings.workspaceId]);
 
   // Fallback load ONLY if initialWorkspace was not passed from server
   useEffect(() => {

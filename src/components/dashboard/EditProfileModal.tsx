@@ -160,7 +160,7 @@ export function EditProfileModal({
             </span>
             <Badge
               variant="outline"
-              className="text-[10px] font-mono py-0 px-2 text-emerald-500 border-emerald-500/30 bg-emerald-500/10"
+              className="text-[10px] font-mono py-0 px-2 text-emerald-700 dark:text-emerald-400 border-emerald-500/30 bg-emerald-500/10"
             >
               Verified
             </Badge>

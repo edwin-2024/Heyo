@@ -209,7 +209,7 @@ export default async function EmbedPage({
     return (
       <UnauthorizedOrigin
         clientOrigin={effectiveOrigin}
-        allowedDomains={dbSettings.allowedDomains}
+        allowedDomains={process.env.NODE_ENV !== "production" ? dbSettings.allowedDomains : ""}
       />
     );
   }

@@ -351,6 +351,7 @@ export function LiveInbox({
   const streamStateRef = useRef<
     Map<string, { lastSeq: number; pendingChunks: Map<number, string>; text: string }>
   >(new Map());
+  const completedStreamIdsRef = useRef<Set<string>>(new Set());
   const onWaitingCountChangeRef = useRef(onWaitingCountChange);
   onWaitingCountChangeRef.current = onWaitingCountChange;
   const lastReportedWaitingRef = useRef<number | null>(null);
@@ -402,10 +403,12 @@ export function LiveInbox({
       effectiveWorkspaceProp &&
       prevProp !== effectiveWorkspaceProp
     ) {
+      setConversations([]);
       setSelectedId(null);
       setVisitorTypingByConv({});
       setPulsingIds({});
       streamStateRef.current.clear();
+      completedStreamIdsRef.current.clear();
       lastReportedWaitingRef.current = null;
     }
 
@@ -725,6 +728,7 @@ export function LiveInbox({
 
       if (data.type === "stream:start" && payload.messageId) {
         const messageId = payload.messageId;
+        if (completedStreamIdsRef.current.has(messageId)) return;
         streamStateRef.current.set(messageId, {
           lastSeq: -1,
           pendingChunks: new Map(),
@@ -754,6 +758,7 @@ export function LiveInbox({
         );
       } else if (data.type === "stream:chunk" && payload.messageId && typeof payload.chunk === "string") {
         const { messageId, chunk, seq } = payload;
+        if (completedStreamIdsRef.current.has(messageId)) return;
         const nextText = applySequencedChunk(streamStateRef.current, messageId, chunk, seq);
         if (nextText === null) return;
         setConversations((prev) =>
@@ -788,6 +793,11 @@ export function LiveInbox({
       } else if (data.type === "stream:end" && payload.messageId) {
         const { messageId, fullText, persistedMessageId } = payload;
         streamStateRef.current.delete(messageId);
+        completedStreamIdsRef.current.add(messageId);
+        if (completedStreamIdsRef.current.size > 200) {
+          const oldest = completedStreamIdsRef.current.values().next().value;
+          if (oldest) completedStreamIdsRef.current.delete(oldest);
+        }
 
         setConversations((prev) =>
           prev.map((c) => {

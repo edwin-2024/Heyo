@@ -72,7 +72,8 @@ interface AuthenticatedInboxSocketProps {
   workspaceId: string;
   token: string;
   expiresAtRef: React.MutableRefObject<number>;
-  onNeedTokenRefresh: () => void;
+  onNeedTokenRefresh: (immediate: boolean) => void;
+  onSocketOpened: () => void;
   onEvent: (event: InboxSocketEvent) => void;
   onConnectionChange?: (connected: boolean) => void;
 }
@@ -82,6 +83,7 @@ function AuthenticatedInboxSocket({
   token,
   expiresAtRef,
   onNeedTokenRefresh,
+  onSocketOpened,
   onEvent,
   onConnectionChange,
 }: AuthenticatedInboxSocketProps) {
@@ -101,6 +103,9 @@ function AuthenticatedInboxSocket({
   const onNeedTokenRefreshRef = useRef(onNeedTokenRefresh);
   onNeedTokenRefreshRef.current = onNeedTokenRefresh;
 
+  const onSocketOpenedRef = useRef(onSocketOpened);
+  onSocketOpenedRef.current = onSocketOpened;
+
   // Stable query function keeps the open socket intact on token refresh and
   // supplies the latest signed ticket on any subsequent reconnect.
   const query = useCallback(() => ({ token: tokenRef.current }), []);
@@ -117,16 +122,16 @@ function AuthenticatedInboxSocket({
     query,
     onOpen() {
       openedSinceTokenRef.current = true;
+      onSocketOpenedRef.current();
       onConnectionChangeRef.current?.(true);
     },
     onClose() {
       onConnectionChangeRef.current?.(false);
-      // Refresh if ticket is near expiry OR handshake closed before opening (e.g. rotated secret / 401).
-      if (
-        !openedSinceTokenRef.current ||
-        Date.now() >= expiresAtRef.current - TOKEN_REFRESH_LEAD_MS
-      ) {
-        onNeedTokenRefreshRef.current();
+      // Pre-open close (e.g. 401 rotated secret / outage) uses backoff; near-expiry refreshes immediately.
+      if (!openedSinceTokenRef.current) {
+        onNeedTokenRefreshRef.current(false);
+      } else if (Date.now() >= expiresAtRef.current - TOKEN_REFRESH_LEAD_MS) {
+        onNeedTokenRefreshRef.current(true);
       }
     },
     onMessage(event) {
@@ -200,7 +205,7 @@ export function InboxSocketBridge({
           throw new Error("Invalid realtime token ticket");
         }
 
-        retryAttemptRef.current = 0;
+        // Keep retryAttemptRef until WS onOpen succeeds so repeated pre-open 401/outage closes stay backed off.
         expiresAtRef.current = ticket.expiresAt;
         setTokenState(ticket);
 
@@ -261,10 +266,35 @@ export function InboxSocketBridge({
     };
   }, [workspaceId, fetchToken, clearScheduledTimer]);
 
-  const handleNeedTokenRefresh = useCallback(() => {
-    if (!workspaceId) return;
-    void fetchToken(workspaceId, generationRef.current);
-  }, [workspaceId, fetchToken]);
+  const handleSocketOpened = useCallback(() => {
+    retryAttemptRef.current = 0;
+  }, []);
+
+  const handleNeedTokenRefresh = useCallback(
+    (immediate: boolean) => {
+      if (!workspaceId || inFlightRef.current) return;
+      const gen = generationRef.current;
+      if (immediate) {
+        void fetchToken(workspaceId, gen);
+        return;
+      }
+      if (timerRef.current) return;
+      const attempt = retryAttemptRef.current;
+      const backoffMs =
+        TOKEN_RETRY_DELAYS_MS[
+          Math.min(attempt, TOKEN_RETRY_DELAYS_MS.length - 1)
+        ] ?? 30_000;
+      retryAttemptRef.current = Math.min(
+        attempt + 1,
+        TOKEN_RETRY_DELAYS_MS.length - 1
+      );
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null;
+        void fetchToken(workspaceId, gen);
+      }, backoffMs);
+    },
+    [workspaceId, fetchToken]
+  );
 
   if (!workspaceId || !tokenState?.token) {
     return null;
@@ -277,6 +307,7 @@ export function InboxSocketBridge({
       token={tokenState.token}
       expiresAtRef={expiresAtRef}
       onNeedTokenRefresh={handleNeedTokenRefresh}
+      onSocketOpened={handleSocketOpened}
       onEvent={onEvent}
       onConnectionChange={onConnectionChange}
     />

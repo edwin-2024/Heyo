@@ -178,6 +178,10 @@ function SignupForm() {
             triggerShake();
             return;
           }
+        } else {
+          // Arrived via /login?EMAIL_NOT_VERIFIED or reload without password: require sign-in before Workspace step.
+          router.push("/login?verified=true");
+          return;
         }
         // Move to Step 3: Prompt for Workspace Name
         const defaultWsName = (name.trim() || email.split("@")[0]) + "'s Workspace";

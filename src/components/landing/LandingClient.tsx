@@ -24,7 +24,12 @@ interface LandingClientProps {
 
 export function LandingClient({ initialHasSession }: LandingClientProps) {
   const { data: session, isPending } = useSession();
-  const hasSession = isPending ? initialHasSession : Boolean(session?.user);
+  const isEmailVerified = Boolean(
+    (session?.user as { emailVerified?: boolean } | undefined)?.emailVerified
+  );
+  const hasSession = isPending
+    ? initialHasSession
+    : Boolean(session?.user && isEmailVerified);
 
   const [modalType, setModalType] = useState<ModalType>(null);
   const [menuOpen, setMenuOpen] = useState(false);

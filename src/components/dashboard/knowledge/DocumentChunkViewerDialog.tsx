@@ -16,6 +16,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
 import {
   Loader2,
   Search,
@@ -163,7 +164,14 @@ export function DocumentChunkViewerDialog({
                   {docMeta?.status && (
                     <Badge
                       variant="outline"
-                      className="text-[10px] font-mono uppercase px-1.5 py-0 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30 shrink-0"
+                      className={cn(
+                        "text-[10px] font-mono uppercase px-1.5 py-0 shrink-0",
+                        docMeta.status === "READY"
+                          ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30"
+                          : docMeta.status === "FAILED"
+                            ? "bg-destructive/10 text-destructive border-destructive/30"
+                            : "bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/30"
+                      )}
                     >
                       {docMeta.status}
                     </Badge>

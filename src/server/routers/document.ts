@@ -6,6 +6,8 @@ import { requireWorkspaceOwner } from "@/server/auth-helpers";
 import {
   getPresignedDocumentUploadUrl,
   deleteDocumentObject,
+  isAllowedDocumentType,
+  sanitizeStorageFileName,
 } from "@/server/storage";
 import { ingestDocument } from "@/server/services/ingestion";
 
@@ -28,6 +30,13 @@ export const documentRouter = {
     .handler(async ({ input }) => {
       const { workspaceId, fileName, contentType, fileSize } = input;
       await requireWorkspaceOwner(workspaceId);
+
+      const safeName = sanitizeStorageFileName(fileName);
+      if (!isAllowedDocumentType(safeName, contentType)) {
+        throw new ORPCError("BAD_REQUEST", {
+          message: "Invalid document type. Allowed formats: .pdf, .md, .txt.",
+        });
+      }
 
       const { uploadUrl, objectKey } = await getPresignedDocumentUploadUrl({
         workspaceId,
@@ -88,6 +97,18 @@ export const documentRouter = {
       return prisma.document.findMany({
         where: { workspaceId: input.workspaceId },
         orderBy: { createdAt: "desc" },
+        take: 200,
+        select: {
+          id: true,
+          workspaceId: true,
+          fileName: true,
+          fileSize: true,
+          contentType: true,
+          status: true,
+          chunksCount: true,
+          createdAt: true,
+          updatedAt: true,
+        },
       });
     }),
 

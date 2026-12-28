@@ -152,6 +152,7 @@ export function KnowledgeBaseCard({ workspaceId }: KnowledgeBaseCardProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dragCounterRef = useRef<number>(0);
   const stageTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+  const deletingIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     const timers = stageTimersRef.current;
@@ -170,14 +171,18 @@ export function KnowledgeBaseCard({ workspaceId }: KnowledgeBaseCardProps) {
       try {
         const remoteDocs = await orpc.document.listDocuments({ workspaceId });
         if (Array.isArray(remoteDocs)) {
+          const filteredRemote = remoteDocs.filter(
+            (r) => !deletingIdsRef.current.has(r.id)
+          );
           setDocuments((prev) => {
             // Preserve active in-flight local uploads strictly by ID
             const localPending = prev.filter(
               (p) =>
                 p.status === "UPLOADING" &&
-                !remoteDocs.some((r) => r.id === p.id)
+                !deletingIdsRef.current.has(p.id) &&
+                !filteredRemote.some((r) => r.id === p.id)
             );
-            return [...localPending, ...remoteDocs];
+            return [...localPending, ...filteredRemote];
           });
         }
       } catch (err) {
@@ -341,6 +346,12 @@ export function KnowledgeBaseCard({ workspaceId }: KnowledgeBaseCardProps) {
             d.id === currentId ? { ...d, status: "FAILED" } : d
           )
         );
+        // Clean up orphan UPLOADING DB row if server created one before S3 PUT/ingest failed.
+        if (currentId !== tempId) {
+          void orpc.document
+            .deleteDocument({ workspaceId, documentId: currentId })
+            .catch(() => {});
+        }
       }
     },
     [workspaceId, fetchDocuments, setDocStage, updateWidgetSettingsLocal]
@@ -444,9 +455,16 @@ export function KnowledgeBaseCard({ workspaceId }: KnowledgeBaseCardProps) {
 
   // 4. Optimistic delete with targeted ID rollback (preserves concurrent uploads/updates)
   const handleDelete = async (documentId: string) => {
-    const targetDoc = documents.find((d) => d.id === documentId);
-    setDeletingId(documentId);
     setDeleteConfirmId(null);
+    // Failed pre-presign uploads exist only in local state.
+    if (documentId.startsWith("temp-")) {
+      setDocuments((prev) => prev.filter((d) => d.id !== documentId));
+      return;
+    }
+
+    const targetDoc = documents.find((d) => d.id === documentId);
+    deletingIdsRef.current.add(documentId);
+    setDeletingId(documentId);
     setDocuments((prev) => prev.filter((d) => d.id !== documentId));
 
     try {
@@ -466,6 +484,7 @@ export function KnowledgeBaseCard({ workspaceId }: KnowledgeBaseCardProps) {
       setErrorMessage(`Failed to delete Document: ${errorMsg}`);
       toast.error(errorMsg);
     } finally {
+      deletingIdsRef.current.delete(documentId);
       setDeletingId(null);
     }
   };

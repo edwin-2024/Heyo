@@ -1,17 +1,28 @@
 "use client";
 
 import React from "react";
-import { BookOpen, Sparkles, Database, ShieldCheck, FileText, ArrowRight } from "lucide-react";
+import { BookOpen, ShieldCheck } from "lucide-react";
 import { KnowledgeBaseCard } from "@/components/dashboard/home/KnowledgeBaseCard";
+import { useDashboardOptional } from "@/components/dashboard/DashboardContext";
 import { Badge } from "@/components/ui/badge";
 
 interface KnowledgeBaseViewProps {
   workspaceId: string;
+  handoffThreshold?: number;
 }
 
-export function KnowledgeBaseView({ workspaceId }: KnowledgeBaseViewProps) {
+export function KnowledgeBaseView({
+  workspaceId,
+  handoffThreshold,
+}: KnowledgeBaseViewProps) {
+  const dashboard = useDashboardOptional();
+  const effectiveThreshold =
+    dashboard?.workspace?.widgetSettings?.handoffThreshold ??
+    handoffThreshold ??
+    0.55;
+
   return (
-    <div className="max-w-6xl mx-auto space-y-6 pb-12 animate-in fade-in duration-300">
+    <div className="max-w-6xl mx-auto space-y-6 pb-12 transition-opacity duration-200 [transition-timing-function:cubic-bezier(0.23,1,0.32,1)] starting:opacity-0">
       {/* Header Banner */}
       <div className="rounded-2xl border border-border bg-gradient-to-r from-card via-card to-primary/[0.04] p-6 shadow-xs relative overflow-hidden">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 relative z-10">
@@ -23,14 +34,16 @@ export function KnowledgeBaseView({ workspaceId }: KnowledgeBaseViewProps) {
               >
                 Grounded Knowledge Engine
               </Badge>
-              <span className="text-xs text-muted-foreground font-mono">Neon pgvector 384d</span>
+              <span className="text-xs text-muted-foreground font-mono">
+                Neon pgvector 384d
+              </span>
             </div>
             <h1 className="text-xl md:text-2xl font-bold tracking-tight text-foreground flex items-center gap-2.5">
-              <BookOpen className="h-6 w-6 text-primary" />
+              <BookOpen className="h-6 w-6 text-primary shrink-0" />
               <span>Knowledge Base & Documentation</span>
             </h1>
             <p className="text-xs md:text-sm text-muted-foreground max-w-2xl leading-relaxed">
-              Upload customer guides, policy docs, and product manuals. Heyo AI chunks and indexes each passage into 384-dimensional vectors with cosine similarity guardrails to autonomously answer visitor queries.
+              Upload customer guides, policy Documents, and product manuals. Heyo AI Agent segments and indexes each Document Chunk into 384-dimensional vectors with cosine similarity guardrails to autonomously answer Visitor queries.
             </p>
           </div>
 
@@ -40,8 +53,11 @@ export function KnowledgeBaseView({ workspaceId }: KnowledgeBaseViewProps) {
                 <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
                 <span>Dual Guardrails Active</span>
               </div>
-              <div className="text-[10px] text-muted-foreground">
-                Cosine Cutoff: <span className="text-primary font-bold">0.65 similarity</span>
+              <div className="text-[10px] text-muted-foreground tabular-nums">
+                Cosine Cutoff:{" "}
+                <span className="text-primary font-bold">
+                  {effectiveThreshold.toFixed(2)} similarity
+                </span>
               </div>
             </div>
           </div>
@@ -53,7 +69,7 @@ export function KnowledgeBaseView({ workspaceId }: KnowledgeBaseViewProps) {
         <KnowledgeBaseCard workspaceId={workspaceId} />
       ) : (
         <div className="p-12 text-center text-muted-foreground border border-dashed rounded-2xl">
-          Loading workspace knowledge base...
+          Loading Workspace Knowledge Base...
         </div>
       )}
     </div>

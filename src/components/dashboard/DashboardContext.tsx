@@ -284,6 +284,7 @@ export function InboxSocketBridge({
     clearRetryTimer();
     if (
       workspaceId &&
+      !inFlightRef.current &&
       proactiveTimerRef.current === null &&
       expiresAtRef.current > 0
     ) {

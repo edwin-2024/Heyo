@@ -112,9 +112,12 @@ export function WidgetConfigPanel({
   const snippetCode = `<script\n  src="${origin}/widget.js"\n  data-workspace="${settings.workspaceId}"\n  data-position="${settings.position}"\n  async\n></script>`;
 
   const snippetCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMountedRef = useRef(true);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       if (snippetCopyTimerRef.current !== null) {
         clearTimeout(snippetCopyTimerRef.current);
       }
@@ -122,9 +125,13 @@ export function WidgetConfigPanel({
   }, []);
 
   const handleCopySnippet = () => {
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+      return;
+    }
     navigator.clipboard
       .writeText(snippetCode)
       .then(() => {
+        if (!isMountedRef.current) return;
         setCopiedSnippet(true);
         if (snippetCopyTimerRef.current !== null) {
           clearTimeout(snippetCopyTimerRef.current);

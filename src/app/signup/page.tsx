@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { signUp, signIn, emailOtp, useSession } from "@/lib/auth/client";
 import { startGoogleOAuth } from "@/lib/auth/social";
-import { formatAuthError } from "@/lib/auth/errors";
+import { formatAuthError, toAuthErrorLike } from "@/lib/auth/errors";
 import { orpc } from "@/lib/orpc";
 import { AuthShowcasePanel } from "@/components/landing/AuthShowcasePanel";
 import { Button } from "@/components/ui/button";
@@ -139,9 +139,9 @@ function SignupForm() {
       setStep("verify");
       setSuccessMessage(`We sent a 6-digit verification code to ${email}`);
     } catch (err: unknown) {
-      const message =
-        err instanceof Error ? err.message : "An unexpected error occurred.";
-      setErrorMessage(message);
+      setErrorMessage(
+        formatAuthError(toAuthErrorLike(err), "An unexpected error occurred.")
+      );
       triggerShake();
     } finally {
       setIsLoading(false);
@@ -199,9 +199,9 @@ function SignupForm() {
         setSuccessMessage("Email verified! Name your Workspace to finish setup.");
       }
     } catch (err: unknown) {
-      const message =
-        err instanceof Error ? err.message : "Verification failed.";
-      setErrorMessage(message);
+      setErrorMessage(
+        formatAuthError(toAuthErrorLike(err), "Verification failed.")
+      );
       triggerShake();
     } finally {
       setIsVerifying(false);
@@ -259,9 +259,9 @@ function SignupForm() {
         setSuccessMessage("A fresh 6-digit code has been sent to your email.");
       }
     } catch (err: unknown) {
-      const message =
-        err instanceof Error ? err.message : "Failed to resend code.";
-      setErrorMessage(message);
+      setErrorMessage(
+        formatAuthError(toAuthErrorLike(err), "Failed to resend code.")
+      );
       triggerShake();
     } finally {
       setIsResending(false);

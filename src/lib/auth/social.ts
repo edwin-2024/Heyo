@@ -1,5 +1,9 @@
 import { signIn } from "@/lib/auth/client";
-import { formatAuthError, type AuthErrorLike } from "@/lib/auth/errors";
+import {
+  formatAuthError,
+  toAuthErrorLike,
+  type AuthErrorLike,
+} from "@/lib/auth/errors";
 
 export type SocialSignInResult =
   | { ok: true }
@@ -65,10 +69,7 @@ export async function startGoogleOAuth(
   } catch (err: unknown) {
     return {
       ok: false,
-      error: formatAuthError(
-        err instanceof Error ? { message: err.message } : null,
-        fallbackMessage
-      ),
+      error: formatAuthError(toAuthErrorLike(err), fallbackMessage),
     };
   }
 }

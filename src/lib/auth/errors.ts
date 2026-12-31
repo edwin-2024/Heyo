@@ -5,9 +5,37 @@ export interface AuthErrorLike {
   status?: number | null;
 }
 
-const INVALID_ORIGIN_PATTERN = /origin is not a trusted domain|invalid_origin/i;
-const INVALID_CALLBACK_PATTERN = /invalid callbackurl|invalid_callbackurl/i;
-const BARE_HTTP_403_PATTERN = /^HTTP 403\b/i;
+const INVALID_ORIGIN_PATTERN =
+  /origin is not a trusted domain|\binvalid[_ ]origin\b/i;
+const INVALID_CALLBACK_PATTERN = /invalid callbackurl|invalid_callback_?url/i;
+const BARE_HTTP_403_PATTERN = /^HTTP 403(?:\s+Forbidden)?$/i;
+
+/**
+ * Extracts structured `{ code, message, error, status }` fields from thrown
+ * `AuthApiError` instances, standard `Error` objects, or plain error shapes.
+ */
+export function toAuthErrorLike(err: unknown): AuthErrorLike | null {
+  if (!err || typeof err !== "object") {
+    return null;
+  }
+
+  const record = err as Record<string, unknown>;
+  const code = typeof record.code === "string" ? record.code : null;
+  const message = typeof record.message === "string" ? record.message : null;
+  const error = typeof record.error === "string" ? record.error : null;
+  const status =
+    typeof record.status === "number"
+      ? record.status
+      : typeof record.statusCode === "number"
+        ? record.statusCode
+        : null;
+
+  if (code === null && message === null && error === null && status === null) {
+    return null;
+  }
+
+  return { code, message, error, status };
+}
 
 /**
  * Formats Neon Auth / Better Auth errors into clear, actionable messages so
@@ -18,10 +46,18 @@ export function formatAuthError(
   fallbackMessage: string,
   currentOrigin?: string
 ): string {
-  const code = error?.code?.trim().toUpperCase() || "";
-  const rawMessage = error?.message?.trim() || error?.error?.trim() || "";
+  const code =
+    typeof error?.code === "string" ? error.code.trim().toUpperCase() : "";
+  const msgField =
+    typeof error?.message === "string" ? error.message.trim() : "";
+  const errField =
+    typeof error?.error === "string" ? error.error.trim() : "";
+  const rawMessage =
+    msgField && !BARE_HTTP_403_PATTERN.test(msgField)
+      ? msgField
+      : errField || msgField;
   const originHint =
-    currentOrigin ||
+    (typeof currentOrigin === "string" ? currentOrigin.trim() : "") ||
     (typeof window !== "undefined" ? window.location.origin : "");
 
   const originSuffix = originHint ? ` (${originHint})` : "";
@@ -30,11 +66,16 @@ export function formatAuthError(
     code === "INVALID_ORIGIN" ||
     INVALID_ORIGIN_PATTERN.test(rawMessage)
   ) {
-    return `This domain${originSuffix} is not registered in Neon Auth Trusted Domains. Add it in Neon Console → Auth → Trusted Domains (or run: neon neon-auth domain add ${originHint || "<origin>"}).`;
+    const cliHint =
+      process.env.NODE_ENV !== "production"
+        ? ` (or run: neon neon-auth domain add ${originHint || "<origin>"})`
+        : "";
+    return `This domain${originSuffix} is not registered in Neon Auth Trusted Domains. Add it in Neon Console → Auth → Trusted Domains${cliHint}.`;
   }
 
   if (
     code === "INVALID_CALLBACKURL" ||
+    code === "INVALID_CALLBACK_URL" ||
     INVALID_CALLBACK_PATTERN.test(rawMessage)
   ) {
     return `The sign-in callback URL for this domain${originSuffix} is not allowed. Verify it is added to Neon Auth Trusted Domains.`;
@@ -59,7 +100,7 @@ export function formatAuthError(
 export async function normalizeAuthErrorResponse(
   response: Response
 ): Promise<Response> {
-  if (response.ok) {
+  if (response.status < 400) {
     return response;
   }
 
@@ -92,6 +133,7 @@ export async function normalizeAuthErrorResponse(
   const headers = new Headers(response.headers);
   headers.delete("content-length");
   headers.delete("content-encoding");
+  headers.delete("transfer-encoding");
   headers.set("content-type", "application/json; charset=utf-8");
 
   return new Response(

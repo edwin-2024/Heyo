@@ -119,9 +119,12 @@ export function DocumentChunkViewerDialog({
   }, [open, workspaceId, documentId, fileName]);
 
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMountedRef = useRef(true);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       if (copyTimerRef.current !== null) {
         clearTimeout(copyTimerRef.current);
       }
@@ -129,8 +132,12 @@ export function DocumentChunkViewerDialog({
   }, []);
 
   const handleCopyChunk = async (chunkId: string, content: string) => {
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+      return;
+    }
     try {
       await navigator.clipboard.writeText(content);
+      if (!isMountedRef.current) return;
       setCopiedChunkId(chunkId);
       if (copyTimerRef.current !== null) {
         clearTimeout(copyTimerRef.current);

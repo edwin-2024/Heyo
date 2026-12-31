@@ -5,7 +5,11 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { signIn, useSession } from "@/lib/auth/client";
 import { startGoogleOAuth } from "@/lib/auth/social";
-import { formatAuthError } from "@/lib/auth/errors";
+import {
+  formatAuthError,
+  toAuthErrorLike,
+  type AuthErrorLike,
+} from "@/lib/auth/errors";
 import { AuthShowcasePanel } from "@/components/landing/AuthShowcasePanel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -76,6 +80,37 @@ function LoginForm() {
     setErrorMessage(null);
     setIsUnverified(false);
 
+    const resolveLoginError = (
+      error: AuthErrorLike | null | undefined,
+      fallback: string
+    ) => {
+      const code = error?.code?.toUpperCase() || "";
+      const lowerMessage = error?.message?.toLowerCase() || "";
+      if (
+        code === "EMAIL_NOT_VERIFIED" ||
+        code === "EMAIL_NOT_CONFIRMED" ||
+        lowerMessage.includes("email not verified") ||
+        lowerMessage.includes("email not confirmed")
+      ) {
+        setIsUnverified(true);
+        setErrorMessage(
+          "Your email address has not been verified yet. Please enter the 6-digit OTP code sent to your email."
+        );
+      } else if (
+        code === "INVALID_EMAIL_OR_PASSWORD" ||
+        code === "INVALID_CREDENTIALS" ||
+        lowerMessage.includes("invalid email or password") ||
+        lowerMessage.includes("invalid login credentials")
+      ) {
+        setErrorMessage(
+          "Invalid email or password. If you originally signed up with Google, please click 'Continue with Google' above."
+        );
+      } else {
+        setErrorMessage(formatAuthError(error, fallback));
+      }
+      triggerShake();
+    };
+
     try {
       const res = await signIn.email({
         email,
@@ -83,34 +118,12 @@ function LoginForm() {
       });
 
       if (res.error) {
-        if (
-          res.error.code === "EMAIL_NOT_VERIFIED" ||
-          res.error.message?.toLowerCase().includes("email not verified")
-        ) {
-          setIsUnverified(true);
-          setErrorMessage(
-            "Your email address has not been verified yet. Please enter the 6-digit OTP code sent to your email."
-          );
-        } else if (
-          res.error.message?.toLowerCase().includes("invalid email or password") ||
-          res.error.code === "INVALID_EMAIL_OR_PASSWORD"
-        ) {
-          setErrorMessage(
-            "Invalid email or password. If you originally signed up with Google, please click 'Continue with Google' above."
-          );
-        } else {
-          setErrorMessage(
-            formatAuthError(res.error, "Invalid credentials. Please try again.")
-          );
-        }
-        triggerShake();
+        resolveLoginError(res.error, "Invalid credentials. Please try again.");
       } else {
         router.push("/dashboard");
       }
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : "An unexpected error occurred.";
-      setErrorMessage(message);
-      triggerShake();
+      resolveLoginError(toAuthErrorLike(err), "An unexpected error occurred.");
     } finally {
       setIsLoading(false);
     }

@@ -7,9 +7,10 @@ export type ConversationStatus =
 export type FilterTab = "all" | "waiting" | "ai" | "you" | "closed";
 
 export interface RetrievedChunk {
+  documentId?: string;
   documentName: string;
   similarity: number;
-  status: "USED" | "BELOW_THRESHOLD";
+  status: "USED" | "BELOW_THRESHOLD" | string;
   excerpt?: string;
 }
 
@@ -29,14 +30,24 @@ export interface AiReasoning {
 }
 
 export interface MessageCitation {
+  documentId?: string;
   documentName: string;
   similarity?: number;
 }
 
 export interface GroundingSource {
+  documentId?: string;
   documentName: string;
   similarity?: number;
   snippet?: string;
+}
+
+export interface MessageMetadata {
+  model?: string;
+  topSimilarity?: number;
+  sources?: GroundingSource[];
+  retrievedChunks?: RetrievedChunk[];
+  [key: string]: unknown;
 }
 
 export interface ConversationMessage {
@@ -46,19 +57,11 @@ export interface ConversationMessage {
   senderName: string;
   text: string;
   createdAt: string;
+  status?: "pending" | "sent" | "failed";
+  streaming?: boolean;
   citation?: MessageCitation;
   aiReasoning?: AiReasoning;
-  metadata?: {
-    model?: string;
-    topSimilarity?: number;
-    sources?: GroundingSource[];
-    retrievedChunks?: Array<{
-      documentName: string;
-      similarity: number;
-      status: string;
-    }>;
-    [key: string]: any;
-  };
+  metadata?: MessageMetadata;
 }
 
 export interface VisitorProfile {

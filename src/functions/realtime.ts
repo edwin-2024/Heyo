@@ -1,14 +1,48 @@
+import crypto from "node:crypto";
 import { attachDatabasePool, upgradeWebSocket } from "@neon/functions";
 import { Pool, Client } from "pg";
+import { verifyRealtimeToken } from "@/server/realtime-token";
 
-// Room ID -> Set of active WebSockets in this isolate
-const rooms = new Map<string, Set<any>>();
+interface RealtimeSocket {
+  readyState: number;
+  send(data: string): void;
+  addEventListener(type: "message", handler: (event: { data: unknown }) => void): void;
+  addEventListener(type: "close" | "error", handler: () => void): void;
+}
 
-// Connection pool for publishing events
+type ListenerStatus =
+  | "uninitialized"
+  | "no_conn_str"
+  | "connecting"
+  | "listening"
+  | "listen_failed"
+  | "connect_failed"
+  | "error"
+  | "disconnected";
+
+const rooms = new Map<string, Set<RealtimeSocket>>();
+
 let pool: Pool | null = null;
 let listener: Client | null = null;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let listenerStatus: ListenerStatus = "uninitialized";
+let warnedMissingSecret = false;
+
 const CHANNEL = "heyo_realtime_events";
-let listenerStatus = "uninitialized";
+const MAX_PG_NOTIFY_BYTES = 7800;
+
+function verifyBearerSecret(authHeader: string | null, secret: string): boolean {
+  const prefix = "Bearer ";
+  if (!authHeader || !authHeader.startsWith(prefix)) {
+    return false;
+  }
+  const supplied = Buffer.from(authHeader.slice(prefix.length), "utf8");
+  const expected = Buffer.from(secret, "utf8");
+  if (supplied.length !== expected.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(supplied, expected);
+}
 
 function getPool(): Pool | null {
   const connStr = process.env.DATABASE_URL;
@@ -20,6 +54,34 @@ function getPool(): Pool | null {
   return pool;
 }
 
+function scheduleReconnect() {
+  if (reconnectTimer) {
+    return;
+  }
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    initListener();
+  }, 3000);
+  if (typeof reconnectTimer.unref === "function") {
+    reconnectTimer.unref();
+  }
+}
+
+function teardownListener(status: ListenerStatus) {
+  const active = listener;
+  listener = null;
+  listenerStatus = status;
+  if (active) {
+    active.removeAllListeners();
+    active.end().catch(() => {
+      // Ignore cleanup errors on dead sockets.
+    });
+  }
+  scheduleReconnect();
+}
+
+const INSTANCE_ID = crypto.randomUUID();
+
 function initListener() {
   const directConnStr = process.env.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL;
   if (!directConnStr || listener) {
@@ -29,43 +91,43 @@ function initListener() {
 
   try {
     listenerStatus = "connecting";
-    listener = new Client({ connectionString: directConnStr });
-    listener.on("error", (err) => {
+    const client = new Client({ connectionString: directConnStr });
+    listener = client;
+
+    client.on("error", (err) => {
       console.error("[realtime listener error]", err.message);
-      listenerStatus = `error: ${err.message}`;
-      listener = null;
-      setTimeout(initListener, 3000);
+      if (listener === client) {
+        teardownListener("error");
+      }
     });
 
-    listener.connect().then(() => {
-      listener?.query(`LISTEN ${CHANNEL}`).then(() => {
-        listenerStatus = "listening";
-      }).catch((e) => {
-        listenerStatus = `listen_failed: ${e.message}`;
-        console.error("[realtime LISTEN failed]", e);
-      });
-    }).catch((e) => {
-      listenerStatus = `connect_failed: ${e.message}`;
-      console.error("[realtime connect failed]", e);
-      listener = null;
-      setTimeout(initListener, 3000);
+    client.on("end", () => {
+      if (listener === client) {
+        teardownListener("disconnected");
+      }
     });
 
-    listener.on("notification", (msg) => {
+    client.on("notification", (msg) => {
       if (!msg.payload) return;
       try {
-        const { roomId, body } = JSON.parse(msg.payload);
-        if (!roomId || !body) return;
+        const parsed = JSON.parse(msg.payload) as {
+          roomId?: unknown;
+          body?: unknown;
+          originId?: unknown;
+        };
+        if (parsed.originId === INSTANCE_ID) return;
+        if (typeof parsed.roomId !== "string" || parsed.body === undefined) return;
 
-        const sockets = rooms.get(roomId);
+        const sockets = rooms.get(parsed.roomId);
         if (sockets && sockets.size > 0) {
-          const msgStr = typeof body === "string" ? body : JSON.stringify(body);
+          const msgStr =
+            typeof parsed.body === "string" ? parsed.body : JSON.stringify(parsed.body);
           for (const socket of sockets) {
             if (socket.readyState === 1 /* OPEN */) {
               try {
                 socket.send(msgStr);
               } catch {
-                // ignore send error
+                // Ignore send errors on closing sockets.
               }
             }
           }
@@ -74,69 +136,108 @@ function initListener() {
         console.error("[realtime notification parse error]", err);
       }
     });
-  } catch (err: any) {
-    listenerStatus = `init_exception: ${err?.message}`;
+
+    client
+      .connect()
+      .then(() => {
+        if (listener !== client) return;
+        return client
+          .query(`LISTEN ${CHANNEL}`)
+          .then(() => {
+            if (listener === client) {
+              listenerStatus = "listening";
+            }
+          })
+          .catch((err) => {
+            console.error("[realtime LISTEN failed]", err);
+            if (listener === client) {
+              teardownListener("listen_failed");
+            }
+          });
+      })
+      .catch((err) => {
+        console.error("[realtime connect failed]", err);
+        if (listener === client) {
+          teardownListener("connect_failed");
+        }
+      });
+  } catch (err) {
     console.error("[realtime initListener error]", err);
+    teardownListener("error");
   }
 }
 
-// Start listener on boot
 initListener();
 
-// Keep-alive heartbeat (every 25 seconds) to prevent proxy idle drop
+// Keep-alive heartbeat every 25 seconds to prevent proxy idle drops.
 if (typeof setInterval !== "undefined") {
   const timer = setInterval(() => {
-    for (const [_, sockets] of rooms) {
+    for (const sockets of rooms.values()) {
       for (const socket of sockets) {
         if (socket.readyState === 1 /* OPEN */) {
           try {
             socket.send(JSON.stringify({ type: "ping" }));
           } catch {
-            // ignore
+            // Ignore send errors on closing sockets.
           }
         }
       }
     }
   }, 25_000);
-  if (timer && typeof (timer as any).unref === "function") {
-    (timer as any).unref();
+  if (typeof timer.unref === "function") {
+    timer.unref();
+  }
+}
+
+function safeDecodeURIComponent(value: string): string | null {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return null;
   }
 }
 
 function parseRoomId(urlStr: string): string | null {
   const url = new URL(urlStr);
   const path = url.pathname;
-  // Match /party/:roomId or /parties/:party/:roomId
   const partyMatch = path.match(/^\/party\/([^/]+)/);
-  if (partyMatch) return decodeURIComponent(partyMatch[1]);
+  if (partyMatch) return safeDecodeURIComponent(partyMatch[1]);
   const partiesMatch = path.match(/^\/parties\/[^/]+\/([^/]+)/);
-  if (partiesMatch) return decodeURIComponent(partiesMatch[1]);
+  if (partiesMatch) return safeDecodeURIComponent(partiesMatch[1]);
   return null;
 }
 
-async function broadcast(roomId: string, body: unknown) {
-  // 1. Send to local sockets in this isolate
+async function broadcast(
+  roomId: string,
+  body: unknown,
+  excludeSocket?: RealtimeSocket
+): Promise<void> {
   const sockets = rooms.get(roomId);
   const msgStr = typeof body === "string" ? body : JSON.stringify(body);
   if (sockets) {
     for (const socket of sockets) {
+      if (socket === excludeSocket) continue;
       if (socket.readyState === 1 /* OPEN */) {
         try {
           socket.send(msgStr);
         } catch {
-          // ignore
+          // Ignore send errors on closing sockets.
         }
       }
     }
   }
 
-  // 2. Broadcast to other isolates via Postgres NOTIFY
   const p = getPool();
   if (p) {
     try {
-      const payload = JSON.stringify({ roomId, body });
-      if (payload.length < 7800) {
+      const payload = JSON.stringify({ roomId, body, originId: INSTANCE_ID });
+      const byteLength = Buffer.byteLength(payload, "utf8");
+      if (byteLength < MAX_PG_NOTIFY_BYTES) {
         await p.query("SELECT pg_notify($1, $2)", [CHANNEL, payload]);
+      } else {
+        console.warn(
+          `[realtime pg_notify] skipped oversize payload (${byteLength} bytes) for room ${roomId}`
+        );
       }
     } catch (err) {
       console.error("[realtime pg_notify error]", err);
@@ -182,29 +283,38 @@ export default {
       });
     }
 
-    // 1. HTTP broadcast via POST
     if (req.method === "POST") {
-      const auth = req.headers.get("authorization");
-      const expectedSecret = process.env.PARTYKIT_ADMIN_SECRET || "heyo_partykit_secret_local_dev";
+      const expectedSecret = process.env.PARTYKIT_ADMIN_SECRET;
+      if (!expectedSecret) {
+        if (!warnedMissingSecret) {
+          warnedMissingSecret = true;
+          console.warn(
+            "[realtime] PARTYKIT_ADMIN_SECRET is not set; rejecting POST broadcasts."
+          );
+        }
+        return new Response("Unauthorized", { status: 401, headers: corsHeaders });
+      }
 
-      if (!auth || auth !== `Bearer ${expectedSecret}`) {
+      if (!verifyBearerSecret(req.headers.get("authorization"), expectedSecret)) {
         return new Response("Unauthorized", { status: 401, headers: corsHeaders });
       }
 
       try {
-        const body = await req.json();
+        const body: unknown = await req.json();
         await broadcast(roomId, body);
 
-        return new Response(JSON.stringify({ ok: true, localSockets: rooms.get(roomId)?.size ?? 0 }), {
-          status: 200,
-          headers: { "Content-Type": "application/json", ...corsHeaders },
-        });
+        return new Response(
+          JSON.stringify({ ok: true, localSockets: rooms.get(roomId)?.size ?? 0 }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json", ...corsHeaders },
+          }
+        );
       } catch {
         return new Response("Bad Request", { status: 400, headers: corsHeaders });
       }
     }
 
-    // 2. GET request without WebSocket upgrade: return ok
     if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") {
       return new Response(JSON.stringify({ ok: true, roomId }), {
         status: 200,
@@ -212,8 +322,27 @@ export default {
       });
     }
 
-    // 3. WebSocket Upgrade
-    const { socket, response } = upgradeWebSocket(req);
+    if (roomId.startsWith("inbox_")) {
+      const expectedSecret = process.env.PARTYKIT_ADMIN_SECRET;
+      const token = url.searchParams.get("token");
+      if (
+        !expectedSecret ||
+        !(await verifyRealtimeToken({ roomId, token, secret: expectedSecret }))
+      ) {
+        if (!expectedSecret && !warnedMissingSecret) {
+          warnedMissingSecret = true;
+          console.warn(
+            "[realtime] PARTYKIT_ADMIN_SECRET is not set; rejecting inbox WebSocket upgrades."
+          );
+        }
+        return new Response("Unauthorized", { status: 401, headers: corsHeaders });
+      }
+    }
+
+    const { socket, response } = upgradeWebSocket(req) as {
+      socket: RealtimeSocket;
+      response: Response;
+    };
 
     if (!rooms.has(roomId)) {
       rooms.set(roomId, new Set());
@@ -221,14 +350,34 @@ export default {
     const roomSockets = rooms.get(roomId)!;
     roomSockets.add(socket);
 
-    socket.addEventListener("message", async (event: any) => {
+    let lastTypingBroadcastAt = 0;
+    socket.addEventListener("message", async (event) => {
+      // Public settings rooms are server-broadcast only.
+      if (roomId.startsWith("settings_")) return;
       try {
-        const data = typeof event.data === "string" ? JSON.parse(event.data) : null;
+        const raw = typeof event.data === "string" ? event.data : "";
+        if (!raw || raw.length > 512) return;
+        const data = JSON.parse(raw) as {
+          type?: unknown;
+          payload?: { sender?: unknown } | null;
+        };
         if (data && data.type === "typing") {
-          await broadcast(roomId, data);
+          const now = Date.now();
+          if (now - lastTypingBroadcastAt < 1000) return;
+          lastTypingBroadcastAt = now;
+          const rawSender = data.payload?.sender;
+          const safeSender =
+            rawSender === "visitor" || rawSender === "operator" || rawSender === "bot"
+              ? rawSender
+              : undefined;
+          await broadcast(
+            roomId,
+            safeSender ? { type: "typing", payload: { sender: safeSender } } : { type: "typing" },
+            socket
+          );
         }
       } catch {
-        // ignore
+        // Ignore malformed client frames.
       }
     });
 

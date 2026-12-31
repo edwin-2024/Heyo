@@ -1,19 +1,34 @@
 import type { NextConfig } from "next";
 
+function getEnvStorageHostname(): string | null {
+  const endpoint =
+    process.env.AWS_ENDPOINT_URL_S3 || process.env.NEXT_PUBLIC_AWS_ENDPOINT_URL_S3;
+  if (!endpoint) return null;
+  try {
+    return new URL(endpoint).hostname;
+  } catch {
+    return null;
+  }
+}
+
+const baseImageHosts = [
+  "br-orange-grass-b3v7tt3o.storage.c-4.ap-southeast-1.aws.neon.tech",
+  "*.storage.c-4.ap-southeast-1.aws.neon.tech",
+];
+
+const envStorageHost = getEnvStorageHostname();
+const imageHosts = envStorageHost
+  ? Array.from(new Set([...baseImageHosts, envStorageHost]))
+  : baseImageHosts;
+
 const nextConfig: NextConfig = {
   reactStrictMode: true,
-  serverExternalPackages: ["@prisma/client"],
+  serverExternalPackages: ["@prisma/client", "@xenova/transformers", "js-tiktoken"],
   images: {
-    remotePatterns: [
-      {
-        protocol: "https",
-        hostname: "br-orange-grass-b3v7tt3o.storage.c-4.ap-southeast-1.aws.neon.tech",
-      },
-      {
-        protocol: "https",
-        hostname: "*.storage.c-4.ap-southeast-1.aws.neon.tech",
-      },
-    ],
+    remotePatterns: imageHosts.map((hostname) => ({
+      protocol: "https" as const,
+      hostname,
+    })),
   },
   async headers() {
     return [

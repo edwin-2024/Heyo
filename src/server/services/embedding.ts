@@ -1,3 +1,7 @@
+const EXPECTED_EMBEDDING_DIMENSIONS = 384;
+const CF_BATCH_SIZE = 16;
+const CF_MAX_CONCURRENCY = 4;
+
 interface CloudflareAIEmbeddingResponse {
   result?: {
     data?: number[][];
@@ -8,12 +12,54 @@ interface CloudflareAIEmbeddingResponse {
   messages?: string[];
 }
 
-let localExtractorPromise: Promise<any> | null = null;
+interface ExtractorOutput {
+  data: Float32Array | number[];
+}
 
-async function getLocalExtractor() {
+type FeatureExtractor = (
+  text: string,
+  options: { pooling: "mean"; normalize: true }
+) => Promise<ExtractorOutput>;
+
+let localExtractorPromise: Promise<FeatureExtractor> | null = null;
+
+export function validateEmbeddingVectors(vectors: number[][], expectedCount: number): number[][] {
+  if (vectors.length !== expectedCount) {
+    throw new Error(
+      `Embedding count mismatch: expected ${expectedCount}, received ${vectors.length}.`
+    );
+  }
+  for (let i = 0; i < vectors.length; i++) {
+    const vec = vectors[i];
+    if (!Array.isArray(vec) || vec.length !== EXPECTED_EMBEDDING_DIMENSIONS) {
+      throw new Error(
+        `Invalid embedding dimension at index ${i}: expected ${EXPECTED_EMBEDDING_DIMENSIONS}, got ${
+          Array.isArray(vec) ? vec.length : typeof vec
+        }.`
+      );
+    }
+    if (!vec.every((v) => typeof v === "number" && Number.isFinite(v))) {
+      throw new Error(`Invalid non-finite embedding value at index ${i}.`);
+    }
+  }
+  return vectors;
+}
+
+async function getLocalExtractor(): Promise<FeatureExtractor> {
   if (!localExtractorPromise) {
-    const { pipeline } = await import("@xenova/transformers");
-    localExtractorPromise = pipeline("feature-extraction", "Xenova/bge-small-en-v1.5");
+    localExtractorPromise = import("@xenova/transformers")
+      .then(async ({ pipeline }) => {
+        const extractor = await pipeline(
+          "feature-extraction",
+          "Xenova/bge-small-en-v1.5"
+        );
+        return extractor as unknown as FeatureExtractor;
+      })
+      .catch((err) => {
+        // Reset cached promise on failure so subsequent calls can retry initialization.
+        localExtractorPromise = null;
+        throw err;
+      });
   }
   return localExtractorPromise;
 }
@@ -29,13 +75,43 @@ async function generateLocalEmbeddings(texts: string[]): Promise<number[][]> {
     const output = await extractor(text, { pooling: "mean", normalize: true });
     results.push(Array.from(output.data));
   }
-  return results;
+  return validateEmbeddingVectors(results, texts.length);
+}
+
+async function fetchCloudflareBatch(
+  url: string,
+  token: string,
+  batch: string[]
+): Promise<number[][]> {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ text: batch }),
+    signal: AbortSignal.timeout(15_000),
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(`Cloudflare Workers AI error (${response.status}): ${errorText}`);
+  }
+
+  const data = (await response.json()) as CloudflareAIEmbeddingResponse;
+  if (!data.success || !data.result?.data) {
+    throw new Error(
+      `Cloudflare Workers AI returned invalid response: ${JSON.stringify(data)}`
+    );
+  }
+
+  return validateEmbeddingVectors(data.result.data, batch.length);
 }
 
 /**
  * Generates 384-dimensional vector embeddings using Cloudflare Workers AI
- * (@cf/baai/bge-small-en-v1.5). Batches requests in groups of up to 16.
- * Falls back to local @xenova/transformers bge-small-en-v1.5 if Cloudflare token expires or fails.
+ * (@cf/baai/bge-small-en-v1.5). Batches up to 16 texts per call with bounded
+ * concurrency of 4 requests. Falls back to local @xenova/transformers on error.
  */
 export async function generateEmbeddings(texts: string[]): Promise<number[][]> {
   if (!texts || texts.length === 0) {
@@ -45,52 +121,33 @@ export async function generateEmbeddings(texts: string[]): Promise<number[][]> {
   const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
   const token = process.env.CLOUDFLARE_API_TOKEN?.trim();
 
-  // If Cloudflare credentials are provided, attempt Cloudflare Workers AI first
   if (accountId && token) {
     try {
       const url = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/@cf/baai/bge-small-en-v1.5`;
-      const BATCH_SIZE = 16;
-      const allEmbeddings: number[][] = [];
-
-      for (let i = 0; i < texts.length; i += BATCH_SIZE) {
-        const batch = texts.slice(i, i + BATCH_SIZE);
-
-        const response = await fetch(url, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ text: batch }),
-        });
-
-        if (!response.ok) {
-          const errorText = await response.text();
-          throw new Error(
-            `Cloudflare Workers AI error (${response.status}): ${errorText}`
-          );
-        }
-
-        const data = (await response.json()) as CloudflareAIEmbeddingResponse;
-        if (!data.success || !data.result?.data) {
-          throw new Error(
-            `Cloudflare Workers AI returned invalid response: ${JSON.stringify(data)}`
-          );
-        }
-
-        allEmbeddings.push(...data.result.data);
+      const batches: string[][] = [];
+      for (let i = 0; i < texts.length; i += CF_BATCH_SIZE) {
+        batches.push(texts.slice(i, i + CF_BATCH_SIZE));
       }
 
-      return allEmbeddings;
+      const allEmbeddings: number[][] = [];
+      for (let i = 0; i < batches.length; i += CF_MAX_CONCURRENCY) {
+        const wave = batches.slice(i, i + CF_MAX_CONCURRENCY);
+        const waveResults = await Promise.all(
+          wave.map((batch) => fetchCloudflareBatch(url, token, batch))
+        );
+        for (const result of waveResults) {
+          allEmbeddings.push(...result);
+        }
+      }
+
+      return validateEmbeddingVectors(allEmbeddings, texts.length);
     } catch (cfError) {
       console.warn(
         "[Embeddings] Cloudflare Workers AI request failed, falling back to local bge-small-en-v1.5 (ADR-0005):",
-        (cfError as Error).message
+        cfError instanceof Error ? cfError.message : String(cfError)
       );
     }
   }
 
-  // Seamless fallback to in-process Xenova bge-small-en-v1.5 (ADR-0005)
   return generateLocalEmbeddings(texts);
 }
-

@@ -21,10 +21,11 @@ export function ModeToggle() {
         <Button
           variant="outline"
           size="icon"
-          className="h-8 w-8 rounded-lg border-border bg-background text-foreground hover:bg-accent hover:text-accent-foreground"
+          aria-label="Toggle theme"
+          className="relative h-8 w-8 rounded-lg border-border bg-background text-foreground hover:bg-accent hover:text-accent-foreground"
         >
-          <Sun className="h-4 w-4 rotate-0 scale-100 transition-all dark:-rotate-90 dark:scale-0 text-foreground" />
-          <Moon className="absolute h-4 w-4 rotate-90 scale-0 transition-all dark:rotate-0 dark:scale-100 text-foreground" />
+          <Sun className="h-4 w-4 rotate-0 scale-100 opacity-100 transition-[transform,opacity] duration-[180ms] ease-[var(--ease-out)] dark:-rotate-90 dark:scale-75 dark:opacity-0 text-foreground" />
+          <Moon className="absolute h-4 w-4 rotate-90 scale-75 opacity-0 transition-[transform,opacity] duration-[180ms] ease-[var(--ease-out)] dark:rotate-0 dark:scale-100 dark:opacity-100 text-foreground" />
           <span className="sr-only">Toggle theme</span>
         </Button>
       </DropdownMenuTrigger>

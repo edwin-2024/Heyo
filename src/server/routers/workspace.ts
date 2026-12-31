@@ -1,21 +1,93 @@
 import { z } from "zod";
+import { ORPCError } from "@orpc/server";
 import { pub } from "@/server/orpc";
 import { prisma } from "@/server/db";
-import { auth } from "@/lib/auth/server";
+import {
+  getSessionUser,
+  getSessionUserId,
+  pickPublicWidgetSettings,
+  requireWorkspaceOwner,
+} from "@/server/auth-helpers";
 import { getPresignedAvatarUploadUrl } from "@/server/storage";
 import { broadcastToPartyKit } from "@/server/party";
+import { signRealtimeToken } from "@/server/realtime-token";
 
-type AuthSession = {
-  user?: { id?: string; name?: string; email?: string };
-  data?: { user?: { id?: string; name?: string; email?: string } };
-} | null;
+const HEX_COLOR_REGEX = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+const MAX_AVATAR_SIZE_BYTES = 2 * 1024 * 1024;
+
+const CustomAvatarUrlSchema = z
+  .string()
+  .trim()
+  .max(2048)
+  .refine(
+    (value) => {
+      if (value === "") return true;
+      try {
+        const parsed = new URL(value);
+        return parsed.protocol === "https:" || parsed.protocol === "http:";
+      } catch {
+        return false;
+      }
+    },
+    { message: "Custom avatar URL must be a valid http(s) URL." }
+  )
+  .nullable()
+  .optional();
+
+const WidgetSettingsInputSchema = z.object({
+  brandTitle: z.string().min(1).max(120),
+  botDisplayName: z.string().min(1).max(80),
+  primaryColor: z
+    .string()
+    .regex(HEX_COLOR_REGEX, "Primary color must be a valid hex color (e.g. #0284c7)."),
+  themeMode: z.enum(["light", "dark", "system"]),
+  position: z.enum(["left", "right"]),
+  botAvatarType: z.enum(["glass", "bot", "sparkle", "custom"]),
+  customAvatarUrl: CustomAvatarUrlSchema,
+  welcomeMessage: z.string().max(1000),
+  allowHumanEscalation: z.boolean(),
+  handoffThreshold: z.number().min(0).max(1),
+  offlineEmailCapture: z.boolean(),
+  allowedDomains: z.string().max(2000),
+  suggestedQuestions: z.string().max(4000).optional(),
+});
+
+const ALLOWED_AVATAR_CONTENT_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+]);
+
+const AvatarPresignInputSchema = z.object({
+  workspaceId: z.string().min(1),
+  contentType: z
+    .string()
+    .refine(
+      (value) => ALLOWED_AVATAR_CONTENT_TYPES.has(value),
+      "Invalid content type. Allowed types are: image/png, image/jpeg, image/webp, image/gif"
+    ),
+  fileSize: z
+    .number()
+    .int()
+    .positive()
+    .max(MAX_AVATAR_SIZE_BYTES, "Avatar size exceeds 2MB limit"),
+});
+
+function shouldSyncBrandTitle(brandTitle: string): boolean {
+  return (
+    brandTitle === "Heyo Support" ||
+    brandTitle.endsWith("Support") ||
+    brandTitle.includes("'s Workspace")
+  );
+}
 
 export const workspaceRouter = {
   getWorkspace: pub
-    .input(z.object({ workspaceId: z.string().optional() }).optional())
+    .input(z.object({ workspaceId: z.string().min(1).optional() }).optional())
     .handler(async ({ input }) => {
-      // If a specific workspaceId is requested, return it directly
       if (input?.workspaceId) {
+        await requireWorkspaceOwner(input.workspaceId);
         const found = await prisma.workspace.findUnique({
           where: { id: input.workspaceId },
           include: { widgetSettings: true },
@@ -23,27 +95,27 @@ export const workspaceRouter = {
         if (found) return found;
       }
 
-      let userId = "demo-operator-1";
-      let userName = "Default";
-
-      try {
-        const session = (await auth.getSession()) as AuthSession;
-        if (session?.user?.id || session?.data?.user?.id) {
-          userId = (session?.user?.id || session?.data?.user?.id)!;
-          userName = session?.user?.name || session?.data?.user?.name || "Default";
-        }
-      } catch (err) {
-        console.warn("[Workspace] Failed to read auth session:", err);
+      const sessionUser = await getSessionUser();
+      if (!sessionUser && process.env.NODE_ENV === "production") {
+        throw new ORPCError("UNAUTHORIZED", { message: "Unauthorized" });
       }
 
-      let workspace = await prisma.workspace.findFirst({
-        where: { ownerUserId: userId },
-        include: { widgetSettings: true },
-        orderBy: { createdAt: "desc" },
-      });
+      const userId = sessionUser?.id ?? "demo-operator-1";
+      const userName = sessionUser?.name || "Default";
 
-      if (!workspace) {
-        workspace = await prisma.workspace.create({
+      const workspace = await prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('heyo_workspace_init'), hashtext(${userId}))`;
+
+        const existing = await tx.workspace.findFirst({
+          where: { ownerUserId: userId },
+          include: { widgetSettings: true },
+          orderBy: { createdAt: "desc" },
+        });
+        if (existing) {
+          return existing;
+        }
+
+        return tx.workspace.create({
           data: {
             name: `${userName}'s Workspace`,
             ownerUserId: userId,
@@ -56,7 +128,7 @@ export const workspaceRouter = {
           },
           include: { widgetSettings: true },
         });
-      }
+      });
 
       return workspace;
     }),
@@ -64,122 +136,91 @@ export const workspaceRouter = {
   createOrUpdateWorkspace: pub
     .input(
       z.object({
-        name: z.string().min(1, "Workspace name is required").max(100),
-        workspaceId: z.string().optional(),
+        name: z.string().trim().min(1, "Workspace name is required").max(100),
+        workspaceId: z.string().min(1).optional(),
       })
     )
     .handler(async ({ input }) => {
       const cleanName = input.name.trim();
 
-      // 1. Direct workspaceId update if supplied
       if (input.workspaceId) {
-        const existing = await prisma.workspace.findUnique({
+        await requireWorkspaceOwner(input.workspaceId);
+
+        const updated = await prisma.workspace.update({
           where: { id: input.workspaceId },
+          data: { name: cleanName },
           include: { widgetSettings: true },
         });
 
-        if (existing) {
-          const updated = await prisma.workspace.update({
-            where: { id: existing.id },
-            data: { name: cleanName },
-            include: { widgetSettings: true },
+        if (updated.widgetSettings && shouldSyncBrandTitle(updated.widgetSettings.brandTitle)) {
+          const updatedSettings = await prisma.widgetSettings.update({
+            where: { workspaceId: updated.id },
+            data: { brandTitle: cleanName },
           });
-
-          if (
-            updated.widgetSettings &&
-            (updated.widgetSettings.brandTitle === "Heyo Support" ||
-              updated.widgetSettings.brandTitle.endsWith("Support") ||
-              updated.widgetSettings.brandTitle.includes("'s Workspace"))
-          ) {
-            await prisma.widgetSettings.update({
-              where: { workspaceId: updated.id },
-              data: { brandTitle: cleanName },
-            });
-          }
-
-          return updated;
+          return { ...updated, widgetSettings: updatedSettings };
         }
+
+        return updated;
       }
 
-      // 2. Fall back to user session lookup
-      let userId: string | undefined;
-      try {
-        const session = (await auth.getSession()) as AuthSession;
-        userId = session?.user?.id || session?.data?.user?.id;
-      } catch (err) {
-        console.warn("[Workspace] Failed to read auth session in createOrUpdateWorkspace:", err);
+      const userId = await getSessionUserId();
+      if (!userId) {
+        throw new ORPCError("UNAUTHORIZED", { message: "Unauthorized" });
       }
 
-      if (userId) {
-        let workspace = await prisma.workspace.findFirst({
+      return prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('heyo_workspace_init'), hashtext(${userId}))`;
+
+        const existing = await tx.workspace.findFirst({
           where: { ownerUserId: userId },
           include: { widgetSettings: true },
           orderBy: { createdAt: "desc" },
         });
 
-        if (workspace) {
-          workspace = await prisma.workspace.update({
-            where: { id: workspace.id },
+        if (existing) {
+          const updated = await tx.workspace.update({
+            where: { id: existing.id },
             data: { name: cleanName },
             include: { widgetSettings: true },
           });
 
-          if (
-            workspace.widgetSettings &&
-            (workspace.widgetSettings.brandTitle === "Heyo Support" ||
-              workspace.widgetSettings.brandTitle.endsWith("Support") ||
-              workspace.widgetSettings.brandTitle.includes("'s Workspace"))
-          ) {
-            await prisma.widgetSettings.update({
-              where: { workspaceId: workspace.id },
+          if (updated.widgetSettings && shouldSyncBrandTitle(updated.widgetSettings.brandTitle)) {
+            const updatedSettings = await tx.widgetSettings.update({
+              where: { workspaceId: updated.id },
               data: { brandTitle: cleanName },
             });
+            return { ...updated, widgetSettings: updatedSettings };
           }
-          return workspace;
-        } else {
-          workspace = await prisma.workspace.create({
-            data: {
-              name: cleanName,
-              ownerUserId: userId,
-              widgetSettings: {
-                create: {
-                  brandTitle: cleanName,
-                  suggestedQuestions: "[]",
-                },
+
+          return updated;
+        }
+
+        return tx.workspace.create({
+          data: {
+            name: cleanName,
+            ownerUserId: userId,
+            widgetSettings: {
+              create: {
+                brandTitle: cleanName,
+                suggestedQuestions: "[]",
               },
             },
-            include: { widgetSettings: true },
-          });
-          return workspace;
-        }
-      }
-
-      // 3. Fallback to latest workspace
-      const latest = await prisma.workspace.findFirst({
-        orderBy: { createdAt: "desc" },
-        include: { widgetSettings: true },
-      });
-      if (latest) {
-        const updated = await prisma.workspace.update({
-          where: { id: latest.id },
-          data: { name: cleanName },
+          },
           include: { widgetSettings: true },
         });
-        return updated;
-      }
-
-      throw new Error("No active workspace found to update.");
+      });
     }),
 
   getWidgetSettings: pub
-    .input(z.object({ workspaceId: z.string() }))
+    .input(z.object({ workspaceId: z.string().min(1) }))
     .handler(async ({ input }) => {
+      await requireWorkspaceOwner(input.workspaceId);
       const settings = await prisma.widgetSettings.findUnique({
         where: { workspaceId: input.workspaceId },
       });
 
       if (!settings) {
-        throw new Error("Widget settings not found");
+        throw new ORPCError("NOT_FOUND", { message: "Widget settings not found" });
       }
 
       return settings;
@@ -188,25 +229,13 @@ export const workspaceRouter = {
   updateWidgetSettings: pub
     .input(
       z.object({
-        workspaceId: z.string(),
-        settings: z.object({
-          brandTitle: z.string(),
-          botDisplayName: z.string(),
-          primaryColor: z.string(),
-          themeMode: z.string(),
-          position: z.string(),
-          botAvatarType: z.string(),
-          customAvatarUrl: z.string().nullable().optional(),
-          welcomeMessage: z.string(),
-          allowHumanEscalation: z.boolean(),
-          handoffThreshold: z.number(),
-          offlineEmailCapture: z.boolean(),
-          allowedDomains: z.string(),
-          suggestedQuestions: z.string().optional(),
-        }),
+        workspaceId: z.string().min(1),
+        settings: WidgetSettingsInputSchema,
       })
     )
     .handler(async ({ input }) => {
+      await requireWorkspaceOwner(input.workspaceId);
+
       const updated = await prisma.widgetSettings.upsert({
         where: { workspaceId: input.workspaceId },
         update: {
@@ -242,53 +271,57 @@ export const workspaceRouter = {
         },
       });
 
-      // Broadcast widget settings change in real-time via PartyKit Edge
-      try {
-        await broadcastToPartyKit(`widget_${input.workspaceId}`, {
-          type: "widget:settings_updated",
-          payload: {
-            workspaceId: input.workspaceId,
-            settings: updated,
-          },
-        });
-      } catch (err) {
-        console.warn("[Workspace] Real-time PartyKit broadcast error:", err);
-      }
+      // Broadcast only public display settings to `settings_${workspaceId}`.
+      await broadcastToPartyKit(`settings_${input.workspaceId}`, {
+        type: "settings:updated",
+        payload: {
+          workspaceId: input.workspaceId,
+          settings: pickPublicWidgetSettings(updated),
+        },
+      });
 
       return updated;
     }),
 
   presignAvatarUpload: pub
-    .input(
-      z.object({
-        workspaceId: z.string(),
-        contentType: z.string(),
-        fileSize: z.number().max(2 * 1024 * 1024, "Avatar size exceeds 2MB limit"),
-      })
-    )
+    .input(AvatarPresignInputSchema)
     .handler(async ({ input }) => {
-      const result = await getPresignedAvatarUploadUrl({
+      await requireWorkspaceOwner(input.workspaceId);
+
+      return getPresignedAvatarUploadUrl({
         workspaceId: input.workspaceId,
         contentType: input.contentType,
         fileSize: input.fileSize,
       });
-      return result;
     }),
 
   getAvatarUploadUrl: pub
-    .input(
-      z.object({
-        workspaceId: z.string(),
-        contentType: z.string(),
-        fileSize: z.number().max(2 * 1024 * 1024, "Avatar size exceeds 2MB limit"),
-      })
-    )
+    .input(AvatarPresignInputSchema)
     .handler(async ({ input }) => {
-      const result = await getPresignedAvatarUploadUrl({
+      await requireWorkspaceOwner(input.workspaceId);
+
+      return getPresignedAvatarUploadUrl({
         workspaceId: input.workspaceId,
         contentType: input.contentType,
         fileSize: input.fileSize,
       });
-      return result;
+    }),
+
+  getRealtimeToken: pub
+    .input(z.object({ workspaceId: z.string().min(1) }))
+    .handler(async ({ input }) => {
+      await requireWorkspaceOwner(input.workspaceId);
+
+      const secret = process.env.PARTYKIT_ADMIN_SECRET;
+      if (!secret) {
+        throw new ORPCError("INTERNAL_SERVER_ERROR", {
+          message: "Realtime signing secret is not configured.",
+        });
+      }
+
+      return signRealtimeToken({
+        roomId: `inbox_${input.workspaceId}`,
+        secret,
+      });
     }),
 };

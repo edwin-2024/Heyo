@@ -1,5 +1,36 @@
+import crypto from "node:crypto";
 import { ingestDocument } from "@/server/services/ingestion";
 import { prisma } from "@/server/db";
+
+interface S3Record {
+  s3?: {
+    object?: {
+      key?: string;
+    };
+  };
+}
+
+interface IngestWebhookBody {
+  workspaceId?: string;
+  documentId?: string;
+  objectKey?: string;
+  data?: { key?: string };
+  records?: S3Record[];
+  Records?: S3Record[];
+}
+
+function verifyBearerSecret(authHeader: string | null, secret: string): boolean {
+  const prefix = "Bearer ";
+  if (!authHeader || !authHeader.startsWith(prefix)) {
+    return false;
+  }
+  const supplied = Buffer.from(authHeader.slice(prefix.length), "utf8");
+  const expected = Buffer.from(secret, "utf8");
+  if (supplied.length !== expected.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(supplied, expected);
+}
 
 export default {
   async fetch(request: Request): Promise<Response> {
@@ -10,12 +41,28 @@ export default {
       });
     }
 
-    try {
-      const body = (await request.json().catch(() => ({}))) as Record<string, any>;
-      let workspaceId = body.workspaceId;
-      let documentId = body.documentId;
+    const webhookSecret = process.env.INGEST_WEBHOOK_SECRET;
+    if (
+      !webhookSecret ||
+      !verifyBearerSecret(request.headers.get("authorization"), webhookSecret)
+    ) {
+      if (!webhookSecret) {
+        console.error(
+          "[Ingest Function] INGEST_WEBHOOK_SECRET is not set; rejecting request (fail closed)."
+        );
+      }
+      return new Response(JSON.stringify({ ok: false, error: "Unauthorized" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
 
-      // Handle storage event payloads if documentId not explicitly passed
+    try {
+      const body = (await request.json().catch(() => ({}))) as IngestWebhookBody;
+      let workspaceId = typeof body.workspaceId === "string" ? body.workspaceId : undefined;
+      let documentId = typeof body.documentId === "string" ? body.documentId : undefined;
+
+      // Handle storage event payloads if documentId not explicitly passed.
       if (!documentId) {
         const objectKey =
           body.objectKey ||
@@ -23,7 +70,7 @@ export default {
           body.records?.[0]?.s3?.object?.key ||
           body.Records?.[0]?.s3?.object?.key;
 
-        if (objectKey) {
+        if (typeof objectKey === "string" && objectKey.length > 0) {
           const doc = await prisma.document.findFirst({
             where: { storagePath: objectKey },
           });
@@ -59,12 +106,12 @@ export default {
           headers: { "Content-Type": "application/json" },
         }
       );
-    } catch (error: any) {
+    } catch (error) {
       console.error("Neon function ingest worker error:", error);
       return new Response(
         JSON.stringify({
           ok: false,
-          error: error?.message || "Internal server error",
+          error: "Internal server error",
         }),
         {
           status: 500,

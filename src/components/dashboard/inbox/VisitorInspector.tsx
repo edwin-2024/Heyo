@@ -1,13 +1,12 @@
 "use client";
 
 import React from "react";
-import { Sidebar } from "lucide-react";
+import { Sidebar, X } from "lucide-react";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Button } from "@/components/ui/button";
 import {
   Tooltip,
   TooltipContent,
-  TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { VisitorAvatar } from "./VisitorAvatar";
@@ -16,31 +15,34 @@ import { ConversationItem } from "./types";
 interface VisitorInspectorProps {
   conversation: ConversationItem | null;
   onClose?: () => void;
+  isDrawer?: boolean;
 }
 
-export function VisitorInspector({ conversation, onClose }: VisitorInspectorProps) {
+export function VisitorInspector({
+  conversation,
+  onClose,
+  isDrawer = false,
+}: VisitorInspectorProps) {
   if (!conversation) {
     return (
       <div className="h-full flex flex-col bg-card/85 backdrop-blur-md border-l border-border select-none">
         <div className="h-16 px-5 border-b border-border flex items-center justify-between shrink-0">
           <h3 className="text-sm font-bold text-foreground">Details</h3>
           {onClose && (
-            <TooltipProvider delayDuration={150}>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    onClick={onClose}
-                    className="h-8 w-8 text-muted-foreground hover:text-foreground cursor-pointer"
-                    aria-label="Close Details panel"
-                  >
-                    <Sidebar className="h-4 w-4" />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent side="left">Close Details panel</TooltipContent>
-              </Tooltip>
-            </TooltipProvider>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={onClose}
+                  className="h-8 w-8 text-muted-foreground hover:text-foreground cursor-pointer"
+                  aria-label="Close Details panel"
+                >
+                  {isDrawer ? <X className="h-4 w-4" /> : <Sidebar className="h-4 w-4" />}
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="left">Close Details panel</TooltipContent>
+            </Tooltip>
           )}
         </div>
         <div className="flex-1 flex flex-col items-center justify-center p-6 text-center text-xs text-muted-foreground">
@@ -60,32 +62,28 @@ export function VisitorInspector({ conversation, onClose }: VisitorInspectorProp
 
   return (
     <div className="h-full flex flex-col bg-card/85 backdrop-blur-md border-l border-border select-none">
-      {/* Inspector Header matching mockup 1 (Details + Sidebar toggle) */}
       <div className="h-16 px-5 border-b border-border flex items-center justify-between shrink-0">
         <h3 className="text-sm font-bold text-foreground">Details</h3>
         {onClose && (
-          <TooltipProvider delayDuration={150}>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  onClick={onClose}
-                  className="h-8 w-8 text-muted-foreground hover:text-foreground cursor-pointer"
-                  aria-label="Close Details panel"
-                >
-                  <Sidebar className="h-4 w-4" />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent side="left">Close Details panel</TooltipContent>
-            </Tooltip>
-          </TooltipProvider>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={onClose}
+                className="h-8 w-8 text-muted-foreground hover:text-foreground cursor-pointer"
+                aria-label="Close Details panel"
+              >
+                {isDrawer ? <X className="h-4 w-4" /> : <Sidebar className="h-4 w-4" />}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="left">Close Details panel</TooltipContent>
+          </Tooltip>
         )}
       </div>
 
       <ScrollArea className="flex-1">
         <div className="p-5 space-y-6">
-          {/* Visitor Avatar & Name matching mockup 1 */}
           <div className="flex items-center gap-3.5 pb-2">
             <VisitorAvatar
               seed={visitor.avatarSeed}
@@ -93,108 +91,106 @@ export function VisitorInspector({ conversation, onClose }: VisitorInspectorProp
               isOnline={visitor.isOnline}
               size="lg"
             />
-            <div className="space-y-0.5">
-              <h4 className="text-sm font-bold text-foreground">
+            <div className="min-w-0 space-y-0.5">
+              <h4 className="text-sm font-bold text-foreground truncate">
                 {visitor.name}
               </h4>
-              <p className="text-[11px] text-muted-foreground">
+              <p className="text-[11px] text-muted-foreground truncate">
                 {visitor.email || `Anonymous · ${visitor.location}`}
               </p>
             </div>
           </div>
 
-          {/* Visitor Attributes Section */}
           <div className="space-y-3 pt-2">
             <h5 className="text-xs font-bold text-foreground uppercase tracking-wider">
               Visitor
             </h5>
 
             <div className="space-y-3 text-xs">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-3">
                 <span className="text-muted-foreground">Email</span>
-                <span className="font-medium text-foreground">
+                <span className="font-medium text-foreground truncate">
                   {visitor.email ? (
                     visitor.email
                   ) : (
-                    <span className="text-muted-foreground font-normal italic">Unidentified (Anonymous)</span>
+                    <span className="text-muted-foreground font-normal italic">
+                      Unidentified (Anonymous)
+                    </span>
                   )}
                 </span>
               </div>
 
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-3">
                 <span className="text-muted-foreground">Location</span>
-                <span className="font-medium text-foreground">{visitor.location}</span>
+                <span className="font-medium text-foreground truncate">{visitor.location}</span>
               </div>
 
-              <div className="flex items-start justify-between">
+              <div className="flex items-start justify-between gap-3">
                 <span className="text-muted-foreground">Local time</span>
                 <div className="text-right">
-                  <div className="font-semibold text-foreground">
-                    {visitor.localTime}
-                  </div>
-                  <div className="text-[10px] text-muted-foreground">
-                    {visitor.location}
-                  </div>
+                  <div className="font-semibold text-foreground">{visitor.localTime}</div>
+                  <div className="text-[10px] text-muted-foreground">{visitor.location}</div>
                 </div>
               </div>
 
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-3">
                 <span className="text-muted-foreground">Language</span>
                 <span className="font-medium text-foreground">{visitor.language}</span>
               </div>
 
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-3">
                 <span className="text-muted-foreground">Device</span>
                 <span className="font-medium text-foreground">{visitor.device}</span>
               </div>
 
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-3">
                 <span className="text-muted-foreground">Browser</span>
                 <span className="font-medium text-foreground">{visitor.browser}</span>
               </div>
 
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-3">
                 <span className="text-muted-foreground">System</span>
                 <span className="font-medium text-foreground">{visitor.os}</span>
               </div>
 
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-3">
                 <span className="text-muted-foreground">Current page</span>
                 <span className="font-mono text-xs text-foreground truncate max-w-[160px]">
                   {visitor.currentPage}
                 </span>
               </div>
 
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-3">
                 <span className="text-muted-foreground">Came from</span>
-                <span className="font-medium text-foreground">{visitor.cameFrom}</span>
+                <span className="font-medium text-foreground truncate max-w-[160px]">
+                  {visitor.cameFrom}
+                </span>
               </div>
 
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-3">
                 <span className="text-muted-foreground">First seen</span>
                 <span className="font-medium text-foreground">{visitor.firstSeen}</span>
               </div>
 
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-3">
                 <span className="text-muted-foreground">Last seen</span>
                 <span className="font-medium text-foreground">{visitor.lastSeen}</span>
               </div>
 
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-3">
                 <span className="text-muted-foreground">Visits</span>
-                <span className="font-medium text-foreground">{visitor.visitsCount}</span>
+                <span className="font-medium text-foreground tabular-nums">{visitor.visitsCount}</span>
               </div>
             </div>
           </div>
 
-          {/* Conversation Attributes Section */}
           <div className="space-y-3 pt-4 border-t border-border/60">
             <h5 className="text-xs font-bold text-foreground uppercase tracking-wider">
               Conversation
             </h5>
 
             <div className="space-y-3 text-xs">
-              <div className="flex items-start justify-between">
+              <div className="flex items-start justify-between gap-3">
                 <span className="text-muted-foreground">State</span>
                 <div className="text-right">
                   <div className="font-semibold text-foreground">
@@ -208,24 +204,24 @@ export function VisitorInspector({ conversation, onClose }: VisitorInspectorProp
                   </div>
                   <div className="text-[10px] text-muted-foreground">
                     {conversation.status === "WAITING_HUMAN"
-                      ? "Operator needed"
+                      ? "Operator handoff needed"
                       : conversation.status === "HUMAN_ACTIVE"
-                      ? "Operator is handling"
+                      ? "Operator is replying"
                       : conversation.status === "CLOSED"
-                      ? "Conversation closed"
-                      : "Autonomous AI agent"}
+                      ? "Conversation resolved"
+                      : "Autonomous AI Agent"}
                   </div>
                 </div>
               </div>
 
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-3">
                 <span className="text-muted-foreground">Handoff reason</span>
-                <span className="font-medium text-foreground">
+                <span className="font-medium text-foreground text-right">
                   {conversation.handoffReason || "None"}
                 </span>
               </div>
 
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-3">
                 <span className="text-muted-foreground">Started</span>
                 <span className="font-medium text-foreground">
                   {conversation.startedAt
@@ -237,7 +233,7 @@ export function VisitorInspector({ conversation, onClose }: VisitorInspectorProp
                 </span>
               </div>
 
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-3">
                 <span className="text-muted-foreground">Last message</span>
                 <span className="font-medium text-foreground">
                   {conversation.relativeTime}

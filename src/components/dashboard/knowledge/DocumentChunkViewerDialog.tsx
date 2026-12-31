@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import {
   Dialog,
   DialogContent,
@@ -14,24 +14,21 @@ import { Input } from "@/components/ui/input";
 import {
   Tooltip,
   TooltipContent,
-  TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
 import {
   Loader2,
   Search,
   Copy,
   Check,
   Layers,
-  FileText,
   AlertCircle,
   Hash,
-  Clock,
   HardDrive,
 } from "lucide-react";
 import { orpc } from "@/lib/orpc";
 import { FileTypeIcon } from "./FileTypeIcon";
-import { cn } from "@/lib/utils";
 
 interface DocumentChunkViewerDialogProps {
   open: boolean;
@@ -80,7 +77,6 @@ export function DocumentChunkViewerDialog({
   const [searchQuery, setSearchQuery] = useState("");
   const [copiedChunkId, setCopiedChunkId] = useState<string | null>(null);
 
-  // Fetch document & chunks when dialog opens with a valid documentId or fileName
   useEffect(() => {
     if (!open || (!documentId && !fileName) || !workspaceId) {
       return;
@@ -102,10 +98,14 @@ export function DocumentChunkViewerDialog({
         setDocMeta(res.document);
         setChunks(res.chunks);
       })
-      .catch((err) => {
+      .catch((err: unknown) => {
         if (!isMounted) return;
-        console.error("Failed to load document chunks:", err);
-        setError(err.message || "Could not retrieve document chunks.");
+        console.error("Failed to load Document Chunks:", err);
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Could not retrieve Document Chunks."
+        );
       })
       .finally(() => {
         if (isMounted) {
@@ -118,17 +118,39 @@ export function DocumentChunkViewerDialog({
     };
   }, [open, workspaceId, documentId, fileName]);
 
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
   const handleCopyChunk = async (chunkId: string, content: string) => {
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+      return;
+    }
     try {
       await navigator.clipboard.writeText(content);
+      if (!isMountedRef.current) return;
       setCopiedChunkId(chunkId);
-      setTimeout(() => setCopiedChunkId(null), 2000);
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopiedChunkId(null);
+      }, 2000);
     } catch {
-      // ignore
+      // Clipboard API unavailable
     }
   };
 
-  // Filter chunks by keyword query
   const filteredChunks = useMemo(() => {
     if (!searchQuery.trim()) return chunks;
     const q = searchQuery.toLowerCase();
@@ -165,20 +187,29 @@ export function DocumentChunkViewerDialog({
                   {docMeta?.status && (
                     <Badge
                       variant="outline"
-                      className="text-[10px] font-mono uppercase px-1.5 py-0 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30 shrink-0"
+                      className={cn(
+                        "text-[10px] font-mono uppercase px-1.5 py-0 shrink-0",
+                        docMeta.status === "READY"
+                          ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30"
+                          : docMeta.status === "FAILED"
+                            ? "bg-destructive/10 text-destructive border-destructive/30"
+                            : "bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/30"
+                      )}
                     >
                       {docMeta.status}
                     </Badge>
                   )}
                 </DialogTitle>
-                <DialogDescription className="text-xs text-muted-foreground flex items-center gap-2 flex-wrap font-mono">
+                <DialogDescription className="text-xs text-muted-foreground flex items-center gap-2 flex-wrap font-mono tabular-nums">
                   {docMeta?.fileSize ? (
-                    <span className="flex items-center gap-1">
-                      <HardDrive className="h-3 w-3" />
-                      {formatBytes(docMeta.fileSize)}
-                    </span>
+                    <>
+                      <span className="flex items-center gap-1">
+                        <HardDrive className="h-3 w-3" />
+                        {formatBytes(docMeta.fileSize)}
+                      </span>
+                      <span>•</span>
+                    </>
                   ) : null}
-                  <span>•</span>
                   <span className="flex items-center gap-1 text-primary font-medium">
                     <Layers className="h-3 w-3" />
                     {chunks.length} chunks
@@ -197,17 +228,17 @@ export function DocumentChunkViewerDialog({
             </div>
           </div>
 
-          {/* Quick Search Bar */}
+          {/* Search Input */}
           <div className="mt-4 relative">
             <Search className="h-3.5 w-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
             <Input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search passage content across indexed chunks..."
+              placeholder="Search content across indexed Document Chunks..."
               className="pl-8 h-8 text-xs bg-background/80 border-border focus-visible:ring-1"
             />
             {searchQuery && (
-              <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] font-mono text-muted-foreground">
+              <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] font-mono text-muted-foreground tabular-nums">
                 {filteredChunks.length} of {chunks.length} matching
               </span>
             )}
@@ -219,7 +250,9 @@ export function DocumentChunkViewerDialog({
           {loading ? (
             <div className="flex-1 flex flex-col items-center justify-center py-16 gap-3 text-muted-foreground">
               <Loader2 className="h-7 w-7 animate-spin text-primary" />
-              <p className="text-xs font-medium">Loading document chunks & vector metadata...</p>
+              <p className="text-xs font-medium">
+                Loading Document Chunks & vector metadata...
+              </p>
             </div>
           ) : error ? (
             <div className="flex-1 flex flex-col items-center justify-center py-16 gap-3 text-center">
@@ -243,7 +276,13 @@ export function DocumentChunkViewerDialog({
                       setDocMeta(res.document);
                       setChunks(res.chunks);
                     })
-                    .catch((err) => setError(err.message))
+                    .catch((err: unknown) =>
+                      setError(
+                        err instanceof Error
+                          ? err.message
+                          : "Could not retrieve Document Chunks."
+                      )
+                    )
                     .finally(() => setLoading(false));
                 }}
                 className="text-xs h-7"
@@ -255,12 +294,14 @@ export function DocumentChunkViewerDialog({
             <div className="flex-1 flex flex-col items-center justify-center py-16 text-center text-muted-foreground">
               <Layers className="h-8 w-8 opacity-40 mb-2" />
               <p className="text-xs font-medium text-foreground">
-                {searchQuery ? "No matching chunks found" : "No indexed chunks found"}
+                {searchQuery
+                  ? "No matching Document Chunks found"
+                  : "No indexed Document Chunks found"}
               </p>
               <p className="text-[11px] mt-1 max-w-xs">
                 {searchQuery
                   ? "Try searching for a different keyword or clear the search input."
-                  : "This document does not have any segmented chunks yet."}
+                  : "This Document does not have any segmented chunks yet."}
               </p>
             </div>
           ) : (
@@ -270,49 +311,47 @@ export function DocumentChunkViewerDialog({
                 return (
                   <div
                     key={chunk.id}
-                    className="rounded-xl border border-border bg-card p-3.5 shadow-2xs space-y-2 hover:border-primary/40 transition-colors"
+                    className="rounded-xl border border-border bg-card p-3.5 shadow-2xs space-y-2 hover:border-primary/40 transition-colors duration-150 [content-visibility:auto] [contain-intrinsic-size:auto_140px]"
                   >
-                    {/* Chunk Header */}
                     <div className="flex items-center justify-between text-xs">
                       <div className="flex items-center gap-2">
                         <Badge
                           variant="secondary"
-                          className="font-mono text-[10px] font-bold px-2 py-0.5 bg-primary/10 text-primary border border-primary/20"
+                          className="font-mono text-[10px] font-bold px-2 py-0.5 bg-primary/10 text-primary border border-primary/20 tabular-nums"
                         >
                           Chunk #{chunk.chunkIndex + 1}
                         </Badge>
-                        <span className="text-[10px] font-mono text-muted-foreground">
+                        <span className="text-[10px] font-mono text-muted-foreground tabular-nums">
                           {chunk.tokenCount} tokens
                         </span>
                       </div>
 
                       <div className="flex items-center gap-1.5">
-                        <TooltipProvider delayDuration={120}>
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                onClick={() => handleCopyChunk(chunk.id, chunk.content)}
-                                className="h-6 w-6 text-muted-foreground hover:text-foreground active:scale-[0.96] transition-transform cursor-pointer"
-                                aria-label="Copy chunk content"
-                              >
-                                {isCopied ? (
-                                  <Check className="h-3 w-3 text-emerald-500" />
-                                ) : (
-                                  <Copy className="h-3 w-3" />
-                                )}
-                              </Button>
-                            </TooltipTrigger>
-                            <TooltipContent side="top">
-                              {isCopied ? "Copied!" : "Copy passage text"}
-                            </TooltipContent>
-                          </Tooltip>
-                        </TooltipProvider>
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              onClick={() =>
+                                handleCopyChunk(chunk.id, chunk.content)
+                              }
+                              className="h-6 w-6 text-muted-foreground hover:text-foreground active:scale-[0.96] transition-transform duration-150 cursor-pointer"
+                              aria-label="Copy Document Chunk content"
+                            >
+                              {isCopied ? (
+                                <Check className="h-3 w-3 text-emerald-500" />
+                              ) : (
+                                <Copy className="h-3 w-3" />
+                              )}
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent side="top">
+                            {isCopied ? "Copied!" : "Copy chunk text"}
+                          </TooltipContent>
+                        </Tooltip>
                       </div>
                     </div>
 
-                    {/* Chunk Passage Content */}
                     <div className="rounded-lg bg-muted/40 dark:bg-zinc-950/60 p-3 text-xs leading-relaxed text-foreground font-mono whitespace-pre-wrap select-text border border-border/50">
                       {chunk.content}
                     </div>

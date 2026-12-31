@@ -65,6 +65,7 @@ model Conversation {
   messages Message[]
 
   @@index([workspaceId])
+  @@index([workspaceId, updatedAt(sort: Desc)])
   @@index([visitorToken])
   @@map("conversations")
 }
@@ -79,6 +80,7 @@ model Message {
   createdAt      DateTime     @default(now()) @map("created_at")
 
   @@index([conversationId])
+  @@index([conversationId, createdAt])
   @@map("messages")
 }
 
@@ -96,6 +98,8 @@ model Document {
   chunks      DocumentChunk[]
 
   @@index([workspaceId])
+  @@index([workspaceId, createdAt(sort: Desc)])
+  @@index([storagePath])
 }
 
 enum DocumentStatus {
@@ -116,6 +120,7 @@ model DocumentChunk {
   tokenCount  Int
   createdAt   DateTime                    @default(now())
 
+  @@unique([documentId, chunkIndex])
   @@index([workspaceId])
   @@index([documentId])
 }

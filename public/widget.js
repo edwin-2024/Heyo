@@ -1,4 +1,4 @@
-(function() {
+(function () {
   var scriptTag = document.currentScript || document.querySelector("script[data-workspace]");
   if (!scriptTag) {
     console.error("heyo widget: unable to find script tag with data-workspace");
@@ -6,60 +6,144 @@
   }
 
   var workspaceId = scriptTag.getAttribute("data-workspace");
-  var position = scriptTag.getAttribute("data-position") || "right";
-  var host = scriptTag.getAttribute("data-host");
+  var position = scriptTag.getAttribute("data-position") === "left" ? "left" : "right";
+  var rawHost = scriptTag.getAttribute("data-host");
 
   if (!workspaceId) {
     console.error("heyo widget: data-workspace attribute is required");
     return;
   }
 
-  if (!host) {
+  var host = window.location.origin;
+  try {
+    if (rawHost) {
+      host = new URL(rawHost, window.location.href).origin;
+    } else if (scriptTag.src) {
+      host = new URL(scriptTag.src, window.location.href).origin;
+    }
+  } catch (e) {
+    host = window.location.origin;
+  }
+
+  var storageKey = "heyo_visitor_token_" + encodeURIComponent(workspaceId);
+
+  function readToken() {
     try {
-      var scriptSrc = new URL(scriptTag.src);
-      host = scriptSrc.origin;
+      return localStorage.getItem(storageKey);
     } catch (e) {
-      host = window.location.origin;
+      return null;
     }
   }
 
-  // Scope visitor token strictly per workspace to prevent session and message leakage across accounts
-  var storageKey = "heyo_visitor_token_" + encodeURIComponent(workspaceId);
-  var visitorToken = null;
-  try {
-    visitorToken = localStorage.getItem(storageKey);
-  } catch (e) {
-    // localStorage may be disabled in private/incognito mode or sandboxed iframes
+  function writeToken(token) {
+    try {
+      localStorage.setItem(storageKey, token);
+    } catch (e) {
+      // ignore storage errors in private/sandboxed frames
+    }
   }
 
-  if (!visitorToken) {
-    visitorToken = (typeof crypto !== "undefined" && crypto.randomUUID)
+  function createToken() {
+    return typeof crypto !== "undefined" && crypto.randomUUID
       ? "v_" + crypto.randomUUID()
       : "v_" + Date.now() + "_" + Math.random().toString(36).slice(2, 9);
-    try {
-      localStorage.setItem(storageKey, visitorToken);
-    } catch (e) {
-      // ignore storage write errors
-    }
+  }
+
+  var visitorToken = readToken();
+  if (!visitorToken) {
+    visitorToken = createToken();
+    writeToken(visitorToken);
+  }
+
+  function buildEmbedUrl() {
+    return (
+      host +
+      "/embed/" +
+      encodeURIComponent(workspaceId) +
+      "?visitor_token=" +
+      encodeURIComponent(visitorToken) +
+      "&position=" +
+      encodeURIComponent(position)
+    );
   }
 
   var iframe = document.createElement("iframe");
-  iframe.src = host + "/embed/" + encodeURIComponent(workspaceId) + "?visitor_token=" + encodeURIComponent(visitorToken) + "&position=" + encodeURIComponent(position) + "&origin=" + encodeURIComponent(window.location.origin);
-  
-  iframe.style.setProperty("position", "fixed", "important");
-  iframe.style.setProperty("bottom", "20px", "important");
-  iframe.style.setProperty("width", "64px", "important");
-  iframe.style.setProperty("height", "64px", "important");
-  iframe.style.setProperty("border", "none", "important");
-  iframe.style.setProperty("z-index", "2147483647", "important");
-  iframe.style.setProperty("background", "transparent", "important");
-  iframe.style.setProperty("color-scheme", "auto", "important");
+  iframe.src = buildEmbedUrl();
+  iframe.title = "Heyo Support Chat";
+  iframe.setAttribute("aria-label", "Heyo Support Chat");
 
-  if (position === "left") {
-    iframe.style.setProperty("left", "20px", "important");
-  } else {
-    iframe.style.setProperty("right", "20px", "important");
+  function setProp(prop, val) {
+    iframe.style.setProperty(prop, val, "important");
   }
+
+  setProp("position", "fixed");
+  setProp("border", "none");
+  setProp("z-index", "2147483647");
+  setProp("background", "transparent");
+  setProp("color-scheme", "auto");
+
+  var isExpanded = false;
+  var prevBodyOverflow = null;
+
+  function lockBodyOverflow() {
+    if (prevBodyOverflow === null) {
+      prevBodyOverflow = document.body.style.overflow;
+      document.body.style.overflow = "hidden";
+    }
+  }
+
+  function restoreBodyOverflow() {
+    if (prevBodyOverflow !== null) {
+      document.body.style.overflow = prevBodyOverflow;
+      prevBodyOverflow = null;
+    }
+  }
+
+  function applyHorizontalOffset(offset) {
+    if (position === "left") {
+      setProp("left", offset);
+      setProp("right", "auto");
+    } else {
+      setProp("right", offset);
+      setProp("left", "auto");
+    }
+  }
+
+  function applyLayout() {
+    if (!isExpanded) {
+      restoreBodyOverflow();
+      setProp("width", "64px");
+      setProp("height", "64px");
+      setProp("max-height", "none");
+      setProp("bottom", "16px");
+      setProp("box-shadow", "0 12px 32px -8px rgba(0,0,0,0.35)");
+      setProp("border-radius", "9999px");
+      applyHorizontalOffset("16px");
+      return;
+    }
+
+    if (window.innerWidth < 640) {
+      lockBodyOverflow();
+      setProp("width", "100vw");
+      setProp("height", "100dvh");
+      setProp("max-height", "none");
+      setProp("bottom", "0");
+      setProp("box-shadow", "none");
+      setProp("border-radius", "0");
+      applyHorizontalOffset("0");
+    } else {
+      restoreBodyOverflow();
+      setProp("width", "380px");
+      setProp("height", "640px");
+      setProp("max-height", "calc(100vh - 40px)");
+      setProp("bottom", "20px");
+      setProp("box-shadow", "none");
+      setProp("border-radius", "16px");
+      applyHorizontalOffset("20px");
+    }
+  }
+
+  applyLayout();
 
   var existing = document.getElementById("heyo-widget-container");
   if (existing) {
@@ -71,69 +155,38 @@
   container.appendChild(iframe);
   document.body.appendChild(container);
 
-  window.addEventListener("message", function(event) {
-    if (event.origin !== host) return;
+  window.addEventListener("resize", function () {
+    if (isExpanded) {
+      applyLayout();
+    }
+  });
 
-    if (event.data && event.data.type === "heyo:resize") {
-      var isMobile = window.innerWidth < 640;
-      if (event.data.expanded) {
-        if (isMobile) {
-          document.body.style.overflow = "hidden";
-          iframe.style.setProperty("width", "100vw", "important");
-          iframe.style.setProperty("height", "100dvh", "important");
-          iframe.style.setProperty("max-height", "none", "important");
-          iframe.style.setProperty("bottom", "0", "important");
-          iframe.style.setProperty("border-radius", "0", "important");
-          if (position === "left") {
-            iframe.style.setProperty("left", "0", "important");
-          } else {
-            iframe.style.setProperty("right", "0", "important");
-          }
-        } else {
-          iframe.style.setProperty("width", "380px", "important");
-          iframe.style.setProperty("height", "640px", "important");
-          iframe.style.setProperty("max-height", "calc(100vh - 40px)", "important");
-          iframe.style.setProperty("box-shadow", "0 10px 40px -10px rgba(0,0,0,0.2)", "important");
-          iframe.style.setProperty("border-radius", "16px", "important");
-        }
-      } else {
-        document.body.style.overflow = "";
-        iframe.style.setProperty("width", "64px", "important");
-        iframe.style.setProperty("height", "64px", "important");
-        iframe.style.setProperty("max-height", "none", "important");
-        iframe.style.setProperty("box-shadow", "none", "important");
-        iframe.style.setProperty("border-radius", "0", "important");
-        iframe.style.setProperty("bottom", "20px", "important");
-        if (position === "left") {
-          iframe.style.setProperty("left", "20px", "important");
-        } else {
-          iframe.style.setProperty("right", "20px", "important");
-        }
-      }
-    } else if (event.data && event.data.type === "heyo:reposition") {
-      var nextPos = event.data.position || "right";
-      position = nextPos;
-      if (nextPos === "left") {
-        iframe.style.setProperty("left", "20px", "important");
-        iframe.style.setProperty("right", "auto", "important");
-      } else {
-        iframe.style.setProperty("right", "20px", "important");
-        iframe.style.setProperty("left", "auto", "important");
-      }
-    } else if (event.data && event.data.type === "heyo:reset_session") {
+  window.addEventListener("message", function (event) {
+    if (event.origin !== host || event.source !== iframe.contentWindow) return;
+    var data = event.data;
+    if (!data) return;
+
+    if (data.type === "heyo:resize") {
+      isExpanded = Boolean(data.expanded);
+      applyLayout();
+    } else if (data.type === "heyo:reposition") {
+      position = data.position === "left" ? "left" : "right";
+      applyLayout();
+    } else if (data.type === "heyo:reset_session") {
       try {
         localStorage.removeItem(storageKey);
       } catch (e) {}
-      visitorToken = (typeof crypto !== "undefined" && crypto.randomUUID)
-        ? "v_" + crypto.randomUUID()
-        : "v_" + Date.now() + "_" + Math.random().toString(36).slice(2, 9);
-      try {
-        localStorage.setItem(storageKey, visitorToken);
-      } catch (e) {}
-      iframe.src = host + "/embed/" + encodeURIComponent(workspaceId) + "?visitor_token=" + encodeURIComponent(visitorToken) + "&position=" + encodeURIComponent(position) + "&origin=" + encodeURIComponent(window.location.origin);
-    } else if (event.data && event.data.type === "heyo:ready") {
+      isExpanded = false;
+      applyLayout();
+      visitorToken = createToken();
+      writeToken(visitorToken);
+      iframe.src = buildEmbedUrl();
+    } else if (data.type === "heyo:ready") {
       if (iframe && iframe.contentWindow) {
-        iframe.contentWindow.postMessage({ type: "heyo:init", origin: window.location.origin }, host);
+        iframe.contentWindow.postMessage(
+          { type: "heyo:init", origin: window.location.origin },
+          host
+        );
       }
     }
   });

@@ -10,12 +10,12 @@ interface VisitorAvatarProps {
 }
 
 const PALETTES = [
-  { bg: "#f97316", stroke: "#1c1917" }, // Orange (like Visitor 4a8c & 8bab in mockup)
-  { bg: "#0284c7", stroke: "#0f172a" }, // Sky/Deep blue (like Visitor 305a & 7440)
-  { bg: "#fef08a", stroke: "#1c1917" }, // Soft cream yellow (like Visitor 2634 & 161d)
-  { bg: "#38bdf8", stroke: "#0f172a" }, // Light azure (like Visitor cf46)
-  { bg: "#fed7aa", stroke: "#431407" }, // Peach (like Visitor a32a)
-  { bg: "#10b981", stroke: "#064e3b" }, // Emerald
+  { bg: "#f97316", stroke: "#1c1917" },
+  { bg: "#0284c7", stroke: "#0f172a" },
+  { bg: "#fef08a", stroke: "#1c1917" },
+  { bg: "#38bdf8", stroke: "#0f172a" },
+  { bg: "#fed7aa", stroke: "#431407" },
+  { bg: "#10b981", stroke: "#064e3b" },
 ];
 
 const SIZE_CLASSES = {
@@ -39,7 +39,8 @@ export const VisitorAvatar = React.memo(function VisitorAvatar({
   isOnline,
   className,
 }: VisitorAvatarProps) {
-  const charCode = seed.charCodeAt(0) || 65;
+  const safeSeed = seed || name || "A";
+  const charCode = safeSeed.charCodeAt(0) || 65;
   const palette = PALETTES[charCode % PALETTES.length];
   const faceVariant = charCode % 4;
 
@@ -47,31 +48,29 @@ export const VisitorAvatar = React.memo(function VisitorAvatar({
     <div className={cn("relative inline-block shrink-0 select-none", className)}>
       <div
         className={cn(
-          "rounded-full flex items-center justify-center shadow-xs overflow-hidden transition-transform duration-160 ease-[cubic-bezier(0.23,1,0.32,1)] group-hover:scale-105 active:scale-95",
+          "rounded-full flex items-center justify-center shadow-xs overflow-hidden transition-transform duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] pointer-fine:group-hover:scale-105 active:scale-95 motion-reduce:transform-none",
           SIZE_CLASSES[size]
         )}
         style={{ backgroundColor: palette.bg }}
+        aria-label={name ? `${name} avatar` : undefined}
       >
         <svg
           viewBox="0 0 36 36"
           fill="none"
           xmlns="http://www.w3.org/2000/svg"
           className="w-full h-full p-1"
+          aria-hidden="true"
         >
           {faceVariant === 0 && (
-            // Heart eyes / loving face (exact match to Visitor 4a8c in mockup 1)
             <>
-              {/* Left heart eye */}
               <path
                 d="M12.5 12.8C11.6 11.5 9.7 11.6 9.1 12.8C8.5 14.1 9.6 15.6 12.5 17.5C15.4 15.6 16.5 14.1 15.9 12.8C15.3 11.6 13.4 11.5 12.5 12.8Z"
                 fill={palette.stroke}
               />
-              {/* Right heart eye */}
               <path
                 d="M23.5 12.8C22.6 11.5 20.7 11.6 20.1 12.8C19.5 14.1 20.6 15.6 23.5 17.5C26.4 15.6 27.5 14.1 26.9 12.8C26.3 11.6 24.4 11.5 23.5 12.8Z"
                 fill={palette.stroke}
               />
-              {/* Happy smile */}
               <path
                 d="M14 21C15.5 23.5 20.5 23.5 22 21"
                 stroke={palette.stroke}
@@ -82,23 +81,19 @@ export const VisitorAvatar = React.memo(function VisitorAvatar({
           )}
 
           {faceVariant === 1 && (
-            // Closed happy smiling eyes (exact match to Visitor 305a & 7440 in mockup 1)
             <>
-              {/* Left closed eye */}
               <path
                 d="M10 15C11.2 13 14.8 13 16 15"
                 stroke={palette.stroke}
                 strokeWidth="2.4"
                 strokeLinecap="round"
               />
-              {/* Right closed eye */}
               <path
                 d="M20 15C21.2 13 24.8 13 26 15"
                 stroke={palette.stroke}
                 strokeWidth="2.4"
                 strokeLinecap="round"
               />
-              {/* Open grin */}
               <path
                 d="M13 20C14.5 24 21.5 24 23 20"
                 stroke={palette.stroke}
@@ -109,13 +104,9 @@ export const VisitorAvatar = React.memo(function VisitorAvatar({
           )}
 
           {faceVariant === 2 && (
-            // Big open dots with wink or cheerful expression (Visitor 2634 / 8bab)
             <>
-              {/* Left eye dot */}
               <circle cx="13" cy="14" r="2.2" fill={palette.stroke} />
-              {/* Right eye dot */}
               <circle cx="23" cy="14" r="2.2" fill={palette.stroke} />
-              {/* Wide smile */}
               <path
                 d="M13 20.5C14.5 23.5 21.5 23.5 23 20.5"
                 stroke={palette.stroke}
@@ -126,7 +117,6 @@ export const VisitorAvatar = React.memo(function VisitorAvatar({
           )}
 
           {faceVariant === 3 && (
-            // Relaxed happy face (Visitor 161d / cf46 / a32a)
             <>
               <circle cx="12.5" cy="14" r="2" fill={palette.stroke} />
               <path
@@ -146,7 +136,6 @@ export const VisitorAvatar = React.memo(function VisitorAvatar({
         </svg>
       </div>
 
-      {/* Online presence badge */}
       {isOnline !== undefined && (
         <span
           className={cn(
@@ -162,7 +151,7 @@ export const VisitorAvatar = React.memo(function VisitorAvatar({
 });
 
 /**
- * Premium 3D Liquid-Glass Chatbot Orb Avatar (matching Heyo design language)
+ * 3D Liquid-Glass AI Agent Orb Avatar (matching Heyo design language)
  */
 export const ChatbotGlassAvatar = React.memo(function ChatbotGlassAvatar({
   size = "md",
@@ -174,7 +163,7 @@ export const ChatbotGlassAvatar = React.memo(function ChatbotGlassAvatar({
   return (
     <div
       className={cn(
-        "relative rounded-full shrink-0 flex items-center justify-center overflow-hidden select-none transition-transform duration-200 hover:scale-105",
+        "relative rounded-full shrink-0 flex items-center justify-center overflow-hidden select-none transition-transform duration-180 ease-[cubic-bezier(0.23,1,0.32,1)] pointer-fine:hover:scale-105 motion-reduce:transform-none",
         SIZE_CLASSES[size],
         className
       )}
@@ -184,13 +173,12 @@ export const ChatbotGlassAvatar = React.memo(function ChatbotGlassAvatar({
         boxShadow:
           "inset -3px -3px 8px rgba(0, 0, 0, 0.4), inset 3px 3px 6px rgba(255, 255, 255, 0.6), 0 4px 12px rgba(37, 99, 235, 0.35)",
       }}
+      aria-hidden="true"
     >
-      {/* Specular curved reflection highlight */}
       <div
         className="absolute top-1 left-1.5 w-3/5 h-2/5 rounded-full bg-gradient-to-b from-white/70 to-transparent pointer-events-none"
         style={{ transform: "rotate(-25deg)" }}
       />
-      {/* Internal liquid optical ring */}
       <div className="absolute inset-1 rounded-full border border-white/20 pointer-events-none" />
     </div>
   );

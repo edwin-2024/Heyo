@@ -1,19 +1,17 @@
-import { auth } from "@/lib/auth/server";
-import { redirect } from "next/navigation";
-import { DashboardShell } from "@/components/dashboard/DashboardShell";
+import { getDashboardContext } from "@/app/dashboard/_lib/get-workspace";
+import { KnowledgeBaseView } from "@/components/dashboard/knowledge/KnowledgeBaseView";
 
 export const dynamic = "force-dynamic";
 
 export default async function KnowledgePage() {
-  const { data: rawSession } = await auth.getSession();
-  if (!rawSession?.user) {
-    redirect("/login");
-  }
+  const { workspace } = await getDashboardContext();
 
-  // Reject unverified users and redirect them to complete their OTP verification
-  if (!(rawSession.user as any).emailVerified) {
-    redirect(`/signup?verify=true&email=${encodeURIComponent(rawSession.user.email || "")}`);
-  }
-
-  return <DashboardShell initialTab="knowledge" initialSession={rawSession} />;
+  return (
+    <div className="h-full w-full overflow-y-auto p-4 sm:p-6 md:p-8">
+      <KnowledgeBaseView
+        workspaceId={workspace.id}
+        handoffThreshold={workspace.widgetSettings?.handoffThreshold ?? 0.55}
+      />
+    </div>
+  );
 }

@@ -26,7 +26,7 @@
   --font-pixel: var(--font-pixel);
   --font-serif: var(--font-instrument-serif);
 
-  --keyframes-caret-blink: caret-blink 1.25s ease-out infinite;
+  --animate-caret-blink: caret-blink 1.25s ease-out infinite;
 }
 
 .font-pixel {
@@ -47,6 +47,11 @@
     --font-sans: var(--font-inter), system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     --font-serif: var(--font-instrument-serif), "Times New Roman", Times, serif;
     --font-pixel: var(--font-pixel), "Courier New", monospace;
+
+    /* Emil design-eng motion curves */
+    --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+    --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+    --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 
     /* Light mode semantic tokens - Crisp high-contrast neutral */
     --background: oklch(0.985 0 0);
@@ -262,41 +267,46 @@
   }
 }
 
-html, body {
-  background: var(--bg);
-  color: var(--text);
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  text-rendering: optimizeLegibility;
-  overflow-x: hidden;
-  position: relative;
-  font-family: var(--font-sans);
-}
-
-html {
-  scroll-behavior: smooth;
-}
-
-*, *::before, *::after {
-  box-sizing: border-box;
-}
-
-a {
-  color: inherit;
-  text-decoration: none;
-}
-
-button {
-  font-family: inherit;
-}
-
-/* Desktop lock (≥901px) */
-@media (min-width: 901px) {
+@layer base {
   html, body {
+    background: var(--bg);
+    color: var(--text);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    overflow-x: hidden;
+    position: relative;
+    font-family: var(--font-sans);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    html {
+      scroll-behavior: smooth;
+    }
+  }
+
+  *, *::before, *::after {
+    box-sizing: border-box;
+  }
+
+  a {
+    color: inherit;
+    text-decoration: none;
+  }
+
+  button {
+    font-family: inherit;
+  }
+}
+
+/* Desktop lock (≥901px) — scoped strictly to landing viewport */
+@media (min-width: 901px) {
+  html:has(.landing-viewport),
+  body:has(.landing-viewport) {
     height: 100%;
     overflow: hidden;
   }
-  .page-container {
+  .landing-viewport.page-container {
     height: 100vh;
     height: 100dvh;
     overflow: hidden;
@@ -314,16 +324,18 @@ button {
   }
 }
 
-/* Background grain & hero photo */
+/* Background grain & hero ambient video */
 .grain {
   position: fixed;
   inset: 0;
   width: 100%;
   height: 100%;
-  z-index: 100;
+  z-index: 2;
   pointer-events: none;
-  opacity: 0.035;
-  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)'/%3E%3C/svg%3E");
+  opacity: 0.03;
+  background-repeat: repeat;
+  background-size: 160px 160px;
+  background-image: url("data:image/svg+xml,%3Csvg width='160' height='160' viewBox='0 0 160 160' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
 }
 
 .hero-video-bg {
@@ -333,7 +345,7 @@ button {
   height: 100%;
   object-fit: cover;
   z-index: 0;
-  opacity: 1;
+  pointer-events: none;
 }
 
 .hero-video-scrim {
@@ -345,34 +357,14 @@ button {
 }
 
 /* Liquid metal shine animations */
-.liquid-shine {
-  position: relative;
-  overflow: hidden;
-}
-
-.liquid-shine::before,
-.liquid-shine::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-}
-
 .nav-pill-shine::before {
   content: "";
   position: absolute;
   inset: 0;
   background: linear-gradient(115deg, transparent 30%, rgba(255, 255, 255, 0.16) 50%, transparent 70%);
   transform: translateX(-120%);
-  transition: transform 0.6s ease;
+  transition: transform 420ms var(--ease-out);
   pointer-events: none;
-}
-
-.nav-pill-shine:hover::before {
-  transform: translateX(120%);
 }
 
 .btn-shine::after {
@@ -381,19 +373,200 @@ button {
   inset: 0;
   background: linear-gradient(115deg, transparent 20%, rgba(255, 255, 255, 0.45) 48%, transparent 76%);
   transform: translateX(-130%);
-  transition: transform 0.65s ease;
+  transition: transform 420ms var(--ease-out);
   pointer-events: none;
 }
 
-.btn-shine:hover::after {
-  transform: translateX(130%);
+@media (hover: hover) and (pointer: fine) {
+  .nav-pill-shine:hover::before {
+    transform: translateX(120%);
+  }
+
+  .btn-shine:hover::after {
+    transform: translateX(130%);
+  }
 }
 
-/* Entrance keyframe definitions */
+/* Radix UI & component motion primitives */
+@keyframes heyo-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes heyo-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes heyo-dialog-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes heyo-dialog-out {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+@keyframes heyo-popover-in {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes heyo-popover-out {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+}
+
+@keyframes heyo-tooltip-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes heyo-tooltip-out {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
+.heyo-dialog-overlay[data-state="open"] {
+  animation: heyo-fade-in 220ms var(--ease-out) both;
+}
+
+.heyo-dialog-overlay[data-state="closed"] {
+  animation: heyo-fade-out 160ms var(--ease-out) both;
+}
+
+.heyo-dialog-content {
+  transform-origin: center;
+}
+
+.heyo-dialog-content[data-state="open"] {
+  animation: heyo-dialog-in 220ms var(--ease-out) both;
+}
+
+.heyo-dialog-content[data-state="closed"] {
+  animation: heyo-dialog-out 160ms var(--ease-out) both;
+}
+
+.heyo-dropdown-content {
+  transform-origin: var(--radix-dropdown-menu-content-transform-origin, var(--radix-popper-transform-origin, center));
+}
+
+.heyo-dropdown-content[data-state="open"] {
+  animation: heyo-popover-in 160ms var(--ease-out) both;
+}
+
+.heyo-dropdown-content[data-state="closed"] {
+  animation: heyo-popover-out 120ms var(--ease-out) both;
+}
+
+.heyo-tooltip-content {
+  transform-origin: var(--radix-tooltip-content-transform-origin, var(--radix-popper-transform-origin, center));
+}
+
+.heyo-tooltip-content[data-state="delayed-open"],
+.heyo-tooltip-content[data-state="open"] {
+  animation: heyo-tooltip-in 125ms var(--ease-out) both;
+}
+
+.heyo-tooltip-content[data-state="instant-open"],
+.heyo-tooltip-content[data-instant] {
+  animation: none;
+  animation-duration: 0ms;
+  transition-duration: 0ms;
+}
+
+.heyo-tooltip-content[data-state="closed"] {
+  animation: heyo-tooltip-out 90ms var(--ease-out) both;
+}
+
+/* Auth step transition & error feedback */
+@keyframes heyo-auth-step-in {
+  from {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.auth-step-in {
+  animation: heyo-auth-step-in 220ms var(--ease-out) both;
+}
+
+@keyframes heyo-auth-shake {
+  0%, 100% {
+    transform: translateX(0);
+  }
+  20% {
+    transform: translateX(-6px);
+  }
+  40% {
+    transform: translateX(5px);
+  }
+  60% {
+    transform: translateX(-3px);
+  }
+  80% {
+    transform: translateX(2px);
+  }
+}
+
+.auth-shake {
+  animation: heyo-auth-shake 280ms var(--ease-out) both;
+}
+
+/* Entrance keyframe definitions (~0.9s total choreography) */
 @keyframes in-scale {
   from {
     opacity: 0;
-    transform: scale(0.84);
+    transform: scale(0.95);
   }
   to {
     opacity: 1;
@@ -404,7 +577,7 @@ button {
 @keyframes in-soft {
   from {
     opacity: 0;
-    transform: translateY(14px);
+    transform: translateY(10px);
   }
   to {
     opacity: 1;
@@ -415,7 +588,7 @@ button {
 @keyframes in-mask {
   from {
     opacity: 0;
-    transform: translateY(40%);
+    transform: translateY(28%);
   }
   to {
     opacity: 1;
@@ -424,15 +597,11 @@ button {
 }
 
 @keyframes in-pop {
-  0% {
+  from {
     opacity: 0;
-    transform: scale(0.9);
+    transform: scale(0.95);
   }
-  70% {
-    opacity: 1;
-    transform: scale(1.03);
-  }
-  100% {
+  to {
     opacity: 1;
     transform: scale(1);
   }
@@ -441,7 +610,7 @@ button {
 @keyframes in-btn {
   from {
     opacity: 0;
-    transform: translateY(18px) scale(0.94);
+    transform: translateY(10px) scale(0.96);
   }
   to {
     opacity: 1;
@@ -452,7 +621,7 @@ button {
 @keyframes in-side {
   from {
     opacity: 0;
-    transform: translateX(22px);
+    transform: translateX(12px);
   }
   to {
     opacity: 1;
@@ -463,7 +632,7 @@ button {
 @keyframes in-stat {
   from {
     opacity: 0;
-    transform: translateY(20px);
+    transform: translateY(10px);
   }
   to {
     opacity: 1;
@@ -472,38 +641,41 @@ button {
 }
 
 @keyframes in-star {
-  0% {
+  from {
     opacity: 0;
-    transform: scale(0.2) rotate(-50deg);
+    transform: scale(0.92);
   }
-  65% {
+  to {
     opacity: 1;
-    transform: scale(1.2) rotate(8deg);
-  }
-  100% {
-    opacity: 1;
-    transform: scale(1) rotate(0deg);
+    transform: scale(1);
   }
 }
 
 @keyframes in-em {
-  0% {
-    opacity: 0.35;
-    filter: blur(4px);
+  from {
+    opacity: 0.45;
   }
-  100% {
+  to {
     opacity: 1;
-    filter: blur(0);
+  }
+}
+
+@keyframes heyo-reduced-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
   }
 }
 
 /* Base appear class */
 .appear {
   opacity: 1;
-  animation-duration: 1.05s;
+  animation-duration: 540ms;
   animation-fill-mode: both;
-  animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
-  animation-delay: var(--d, 0.08s);
+  animation-timing-function: var(--ease-out);
+  animation-delay: var(--d, 0ms);
 }
 
 .appear--scale {
@@ -535,7 +707,7 @@ button {
 }
 
 .badge-star {
-  animation: in-star 0.9s cubic-bezier(0.16, 1, 0.3, 1) 0.28s both;
+  animation: in-star 500ms var(--ease-out) 100ms both;
 }
 
 .hero-serif-em {
@@ -545,30 +717,50 @@ button {
   font-size: 1.08em;
   letter-spacing: -0.03em;
   color: #9a9a9a;
-  animation: in-em 1.2s cubic-bezier(0.16, 1, 0.3, 1) 0.72s both;
+  animation: in-em 520ms var(--ease-out) 240ms both;
 }
 
-/* Fallback & post-animation lock class */
+/* Post-animation cleanup without breaking :active press scale */
 .is-in {
-  animation: none !important;
-  opacity: 1 !important;
-  transform: none !important;
-  clip-path: none !important;
-  filter: none !important;
+  animation: none;
+  opacity: 1;
 }
 
-/* Reduced motion preference */
+/* Reduced motion preference: keep opacity fades & loading spinners, drop positional transforms */
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
-    transition: none !important;
-    animation: none !important;
-  }
   .appear,
+  .badge-star,
   .hero-serif-em,
-  .badge-star {
-    opacity: 1 !important;
-    transform: none !important;
-    clip-path: none !important;
-    filter: none !important;
+  .auth-step-in {
+    animation: heyo-reduced-fade 160ms ease both;
+    transform: none;
+  }
+
+  .auth-shake {
+    animation: none;
+  }
+
+  .heyo-dialog-content[data-state="open"],
+  .heyo-dropdown-content[data-state="open"],
+  .heyo-tooltip-content[data-state="delayed-open"],
+  .heyo-tooltip-content[data-state="open"] {
+    animation: heyo-fade-in 150ms ease both;
+  }
+
+  .heyo-dialog-content[data-state="closed"],
+  .heyo-dropdown-content[data-state="closed"],
+  .heyo-tooltip-content[data-state="closed"] {
+    animation: heyo-fade-out 120ms ease both;
+  }
+
+  .nav-pill-shine::before,
+  .btn-shine::after {
+    display: none;
+  }
+
+  .is-in {
+    animation: none;
+    opacity: 1;
+    transform: none;
   }
 }

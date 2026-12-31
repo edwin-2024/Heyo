@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useRef, useEffect } from "react";
 import {
   Copy,
   Check,
@@ -111,10 +111,30 @@ export function WidgetConfigPanel({
       : "http://localhost:3000";
   const snippetCode = `<script\n  src="${origin}/widget.js"\n  data-workspace="${settings.workspaceId}"\n  data-position="${settings.position}"\n  async\n></script>`;
 
+  const snippetCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (snippetCopyTimerRef.current !== null) {
+        clearTimeout(snippetCopyTimerRef.current);
+      }
+    };
+  }, []);
+
   const handleCopySnippet = () => {
-    navigator.clipboard.writeText(snippetCode);
-    setCopiedSnippet(true);
-    setTimeout(() => setCopiedSnippet(false), 2000);
+    navigator.clipboard
+      .writeText(snippetCode)
+      .then(() => {
+        setCopiedSnippet(true);
+        if (snippetCopyTimerRef.current !== null) {
+          clearTimeout(snippetCopyTimerRef.current);
+        }
+        snippetCopyTimerRef.current = setTimeout(() => {
+          snippetCopyTimerRef.current = null;
+          setCopiedSnippet(false);
+        }, 2000);
+      })
+      .catch(() => {});
   };
 
   const handleAvatarFileChange = async (

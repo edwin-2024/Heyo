@@ -58,7 +58,7 @@ export function WidgetSimulator({ settings }: WidgetSimulatorProps) {
       text: settings.welcomeMessage,
       timestamp: "Just now",
       metadata: {
-        model: "llama-3.3-70b-versatile",
+        model: "openai/gpt-oss-120b",
         intentStatus: "ON_TOPIC",
       },
     },
@@ -106,7 +106,7 @@ export function WidgetSimulator({ settings }: WidgetSimulatorProps) {
         text: settings.welcomeMessage,
         timestamp: "Just now",
         metadata: {
-          model: "llama-3.3-70b-versatile",
+          model: "openai/gpt-oss-120b",
           intentStatus: "ON_TOPIC",
         },
       },
@@ -151,7 +151,7 @@ export function WidgetSimulator({ settings }: WidgetSimulatorProps) {
           timestamp: "Just now",
           isOffTopic: true,
           metadata: {
-            model: "llama-3.1-8b-instant (Step 3 Classifier)",
+            model: "openai/gpt-oss-20b (Step 3 Classifier)",
             latencyMs: 140,
             intentStatus: "OFF_TOPIC",
           },
@@ -194,7 +194,7 @@ export function WidgetSimulator({ settings }: WidgetSimulatorProps) {
           timestamp: "Just now",
           confidenceScore: 0.94,
           metadata: {
-            model: "llama-3.3-70b-versatile (Groq)",
+            model: "openai/gpt-oss-120b (Groq)",
             latencyMs: 380,
             intentStatus: "ON_TOPIC",
           },
@@ -215,7 +215,7 @@ export function WidgetSimulator({ settings }: WidgetSimulatorProps) {
           timestamp: "Just now",
           confidenceScore: 0.88,
           metadata: {
-            model: "llama-3.3-70b-versatile (Groq)",
+            model: "openai/gpt-oss-120b (Groq)",
             latencyMs: 410,
             intentStatus: "ON_TOPIC",
           },
@@ -231,7 +231,7 @@ export function WidgetSimulator({ settings }: WidgetSimulatorProps) {
         timestamp: "Just now",
         confidenceScore: 0.81,
         metadata: {
-          model: "llama-3.3-70b-versatile (Groq)",
+          model: "openai/gpt-oss-120b (Groq)",
           latencyMs: 390,
           intentStatus: "ON_TOPIC",
         },

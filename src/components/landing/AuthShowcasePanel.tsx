@@ -102,7 +102,7 @@ export function AuthShowcasePanel({
               <p className="text-xs text-foreground/90 leading-relaxed">
                 Screens 3 Conversation turns via{" "}
                 <code className="font-mono text-[11px] bg-muted px-1 py-0.5 rounded">
-                  llama-3.1-8b-instant
+                  openai/gpt-oss-20b
                 </code>{" "}
                 to block off-topic prompts pre-retrieval.
               </p>
@@ -116,7 +116,7 @@ export function AuthShowcasePanel({
                   02 · pgvector 384d Retrieval
                 </span>
                 <span className="text-[10px] font-mono text-foreground">
-                  0.86 ≥ 0.65
+                  0.86 ≥ 0.55
                 </span>
               </div>
               <p className="text-xs text-foreground/90 leading-relaxed">
@@ -143,7 +143,7 @@ export function AuthShowcasePanel({
               <p className="text-xs text-foreground/90 leading-relaxed">
                 Streams cited answers via WebSockets or transitions cleanly to an Operator when confidence falls below{" "}
                 <code className="font-mono text-[11px] bg-muted px-1 py-0.5 rounded">
-                  0.65
+                  0.55
                 </code>
                 .
               </p>

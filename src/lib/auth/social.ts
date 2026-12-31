@@ -1,11 +1,12 @@
 import { signIn } from "@/lib/auth/client";
+import { formatAuthError, type AuthErrorLike } from "@/lib/auth/errors";
 
 export type SocialSignInResult =
   | { ok: true }
   | { ok: false; error: string };
 
 type SocialSignInResponse = {
-  error?: { message?: string | null } | null;
+  error?: AuthErrorLike | null;
   data?: { url?: string | null; redirect?: boolean } | null;
 };
 
@@ -13,13 +14,6 @@ type SocialSignInFn = (opts: {
   provider: "google";
   callbackURL: string;
 }) => Promise<SocialSignInResponse | undefined | void>;
-
-function normalizeMessage(
-  value: string | null | undefined,
-  fallbackMessage: string
-): string {
-  return value?.trim() || fallbackMessage;
-}
 
 function isSafeRedirectUrl(value: string): boolean {
   try {
@@ -53,7 +47,7 @@ export async function startGoogleOAuth(
     if (res && "error" in res && res.error) {
       return {
         ok: false,
-        error: normalizeMessage(res.error.message, fallbackMessage),
+        error: formatAuthError(res.error, fallbackMessage),
       };
     }
 
@@ -71,8 +65,8 @@ export async function startGoogleOAuth(
   } catch (err: unknown) {
     return {
       ok: false,
-      error: normalizeMessage(
-        err instanceof Error ? err.message : null,
+      error: formatAuthError(
+        err instanceof Error ? { message: err.message } : null,
         fallbackMessage
       ),
     };

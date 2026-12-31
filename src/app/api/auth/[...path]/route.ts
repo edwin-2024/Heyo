@@ -1,5 +1,6 @@
 import "@/lib/dns-bootstrap";
 import { auth } from "@/lib/auth/server";
+import { normalizeAuthErrorResponse } from "@/lib/auth/errors";
 import { NextRequest, NextResponse } from "next/server";
 
 export const dynamic = "force-dynamic";
@@ -35,7 +36,7 @@ async function handleIdempotentWithRetry(
         await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
         continue;
       }
-      return response;
+      return normalizeAuthErrorResponse(response);
     } catch (err) {
       if (attempt < maxRetries) {
         console.warn(
@@ -64,7 +65,8 @@ async function handlePassthrough(
   if (!handler) {
     return NextResponse.json({ error: "Method not allowed" }, { status: 405 });
   }
-  return handler(request, context);
+  const response = await handler(request, context);
+  return normalizeAuthErrorResponse(response);
 }
 
 export async function GET(request: NextRequest, context: AuthHandlerContext) {

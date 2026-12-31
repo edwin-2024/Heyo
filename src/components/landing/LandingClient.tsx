@@ -724,7 +724,7 @@ export function LandingClient({ initialHasSession }: LandingClientProps) {
                   </div>
                   <p className="text-zinc-400 text-xs leading-relaxed">
                     Evaluates the last 3 Conversation turns via Groq{" "}
-                    <code className="text-zinc-200 font-mono">llama-3.1-8b-instant</code>. Declines irrelevant Visitor queries with &gt;98% precision before vector retrieval.
+                    <code className="text-zinc-200 font-mono">openai/gpt-oss-20b</code>. Declines irrelevant Visitor queries with &gt;98% precision before vector retrieval.
                   </p>
                 </div>
                 <div className="p-3 rounded-lg bg-white/[0.04] border border-white/10">
@@ -734,7 +734,7 @@ export function LandingClient({ initialHasSession }: LandingClientProps) {
                   </div>
                   <p className="text-zinc-400 text-xs leading-relaxed">
                     Automatically transitions to{" "}
-                    <code className="text-zinc-200 font-mono">WAITING_HUMAN</code> if top Document Chunk cosine similarity falls below 0.65 or if the AI Agent outputs{" "}
+                    <code className="text-zinc-200 font-mono">WAITING_HUMAN</code> if top Document Chunk cosine similarity falls below 0.55 or if the AI Agent outputs{" "}
                     <code className="text-zinc-200 font-mono">[HANDOFF_REQUIRED]</code>.
                   </p>
                 </div>

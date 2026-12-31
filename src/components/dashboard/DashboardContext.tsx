@@ -282,7 +282,22 @@ export function InboxSocketBridge({
   const handleSocketOpened = useCallback(() => {
     retryAttemptRef.current = 0;
     clearRetryTimer();
-  }, [clearRetryTimer]);
+    if (
+      workspaceId &&
+      proactiveTimerRef.current === null &&
+      expiresAtRef.current > 0
+    ) {
+      const gen = generationRef.current;
+      const refreshDelayMs = Math.max(
+        MIN_TOKEN_REFRESH_DELAY_MS,
+        expiresAtRef.current - Date.now() - TOKEN_REFRESH_LEAD_MS
+      );
+      proactiveTimerRef.current = setTimeout(() => {
+        proactiveTimerRef.current = null;
+        void fetchToken(workspaceId, gen);
+      }, refreshDelayMs);
+    }
+  }, [clearRetryTimer, workspaceId, fetchToken]);
 
   const handleNeedTokenRefresh = useCallback(
     (immediate: boolean) => {

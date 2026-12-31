@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { signIn, useSession } from "@/lib/auth/client";
 import { startGoogleOAuth } from "@/lib/auth/social";
+import { formatAuthError } from "@/lib/auth/errors";
 import { AuthShowcasePanel } from "@/components/landing/AuthShowcasePanel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -98,7 +99,9 @@ function LoginForm() {
             "Invalid email or password. If you originally signed up with Google, please click 'Continue with Google' above."
           );
         } else {
-          setErrorMessage(res.error.message || "Invalid credentials. Please try again.");
+          setErrorMessage(
+            formatAuthError(res.error, "Invalid credentials. Please try again.")
+          );
         }
         triggerShake();
       } else {

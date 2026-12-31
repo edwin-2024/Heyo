@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import {
   Dialog,
   DialogContent,
@@ -118,11 +118,27 @@ export function DocumentChunkViewerDialog({
     };
   }, [open, workspaceId, documentId, fileName]);
 
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
   const handleCopyChunk = async (chunkId: string, content: string) => {
     try {
       await navigator.clipboard.writeText(content);
       setCopiedChunkId(chunkId);
-      setTimeout(() => setCopiedChunkId(null), 2000);
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopiedChunkId(null);
+      }, 2000);
     } catch {
       // Clipboard API unavailable
     }

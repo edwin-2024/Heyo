@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { signUp, signIn, emailOtp, useSession } from "@/lib/auth/client";
 import { startGoogleOAuth } from "@/lib/auth/social";
+import { formatAuthError } from "@/lib/auth/errors";
 import { orpc } from "@/lib/orpc";
 import { AuthShowcasePanel } from "@/components/landing/AuthShowcasePanel";
 import { Button } from "@/components/ui/button";
@@ -115,7 +116,10 @@ function SignupForm() {
 
       if (res.error) {
         setErrorMessage(
-          res.error.message || "Failed to create account. Please try again."
+          formatAuthError(
+            res.error,
+            "Failed to create account. Please try again."
+          )
         );
         triggerShake();
         setIsLoading(false);
@@ -163,7 +167,10 @@ function SignupForm() {
 
       if (res.error) {
         setErrorMessage(
-          res.error.message || "Invalid or expired verification code."
+          formatAuthError(
+            res.error,
+            "Invalid or expired verification code."
+          )
         );
         triggerShake();
       } else {
@@ -172,8 +179,10 @@ function SignupForm() {
           const signInRes = await signIn.email({ email, password });
           if (signInRes?.error) {
             setErrorMessage(
-              signInRes.error.message ||
+              formatAuthError(
+                signInRes.error,
                 "Email verified, but automatic sign-in failed. Please sign in to continue."
+              )
             );
             triggerShake();
             return;
@@ -242,7 +251,9 @@ function SignupForm() {
       });
 
       if (res.error) {
-        setErrorMessage(res.error.message || "Failed to resend code.");
+        setErrorMessage(
+          formatAuthError(res.error, "Failed to resend code.")
+        );
         triggerShake();
       } else {
         setSuccessMessage("A fresh 6-digit code has been sent to your email.");

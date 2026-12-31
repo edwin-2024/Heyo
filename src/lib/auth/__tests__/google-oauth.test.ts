@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { NextRequest } from "next/server";
 import middleware, { config, runtime } from "../../../middleware";
 import { startGoogleOAuth } from "../social";
+import { formatAuthError, normalizeAuthErrorResponse } from "../errors";
 
 describe("Google OAuth middleware", () => {
   it("configures Node.js runtime and dashboard matcher", () => {
@@ -337,5 +338,80 @@ describe("startGoogleOAuth", () => {
       ok: false,
       error: "Failed to initiate Google sign in.",
     });
+  });
+
+  it("turns INVALID_ORIGIN and bare HTTP 403 into actionable trusted-domain messages", async () => {
+    const invalidOrigin = await startGoogleOAuth(
+      "/dashboard",
+      "Fallback error",
+      async () => ({
+        error: {
+          code: "INVALID_ORIGIN",
+          message: "HTTP 403",
+        },
+      })
+    );
+    assert.equal(invalidOrigin.ok, false);
+    if (!invalidOrigin.ok) {
+      assert.match(invalidOrigin.error, /Trusted Domains/i);
+      assert.match(invalidOrigin.error, /neon neon-auth domain add/i);
+    }
+
+    const invalidCallback = formatAuthError(
+      { code: "INVALID_CALLBACKURL", error: "Invalid callbackURL" },
+      "Fallback",
+      "https://preview.example.vercel.app"
+    );
+    assert.match(invalidCallback, /callback URL/i);
+    assert.match(invalidCallback, /preview\.example\.vercel\.app/);
+
+    const bare403 = formatAuthError(
+      { status: 403, message: "HTTP 403" },
+      "Fallback",
+      "https://preview.example.vercel.app"
+    );
+    assert.match(bare403, /HTTP 403/);
+    assert.match(bare403, /Trusted Domains/i);
+  });
+});
+
+describe("normalizeAuthErrorResponse", () => {
+  it("copies upstream error into message while preserving status, code, and dropping stale content-length", async () => {
+    const raw = JSON.stringify({
+      error: "Origin is not a trusted domain for this project",
+      code: "INVALID_ORIGIN",
+    });
+    const res = new Response(raw, {
+      status: 403,
+      headers: {
+        "content-type": "application/json; charset=utf-8",
+        "content-length": String(raw.length),
+      },
+    });
+
+    const normalized = await normalizeAuthErrorResponse(res);
+    assert.equal(normalized.status, 403);
+    assert.equal(normalized.headers.get("content-length"), null);
+    const body = (await normalized.json()) as Record<string, unknown>;
+    assert.equal(body.code, "INVALID_ORIGIN");
+    assert.equal(body.error, "Origin is not a trusted domain for this project");
+    assert.equal(body.message, "Origin is not a trusted domain for this project");
+  });
+
+  it("leaves 200 OK and already-populated message responses untouched", async () => {
+    const okRes = new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+    assert.equal(await normalizeAuthErrorResponse(okRes), okRes);
+
+    const errWithMsg = new Response(
+      JSON.stringify({ error: "x", message: "Custom message" }),
+      {
+        status: 400,
+        headers: { "content-type": "application/json" },
+      }
+    );
+    assert.equal(await normalizeAuthErrorResponse(errWithMsg), errWithMsg);
   });
 });
